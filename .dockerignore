@@ -1,0 +1,6 @@
+secrets/
+data/
+bin/
+tests/
+.git/
+*.db

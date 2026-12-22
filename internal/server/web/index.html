@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="cap-admin" content="{{.AdminToken}}">
+<meta name="cap-version" content="{{.Version}}">
+<title>Claude &amp; Codex usage</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='2' y='8' width='3' height='6' rx='1' fill='%232a78d6'/%3E%3Crect x='6.5' y='4' width='3' height='10' rx='1' fill='%23eb6834'/%3E%3Crect x='11' y='2' width='3' height='12' rx='1' fill='%231baf7a'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <h1>Claude &amp; Codex usage</h1>
+    <span class="muted" id="ver"></span>
+    <p class="muted">What your Claude Code and Codex sessions used, and what paid for it.</p>
+  </div>
+  <nav class="tabs" id="tabs" role="tablist">
+    <button role="tab" data-tab="accounts" aria-selected="true">Overview</button>
+    <button role="tab" data-tab="usage">Usage</button>
+    <button role="tab" data-tab="requests">Requests</button>
+    <button role="tab" data-tab="keys">Keys</button>
+    <button role="tab" data-tab="pricing">Pricing</button>
+  </nav>
+  <label class="theme">Theme
+    <select id="theme">
+      <option value="">Auto</option>
+      <option value="light">Light</option>
+      <option value="dark">Dark</option>
+    </select>
+  </label>
+</header>
+
+<main>
+  <div id="banner" class="banner" hidden></div>
+
+  <section id="tab-accounts" class="tab">
+    <div class="card">
+      <div class="card-head">
+        <h2>Now</h2>
+        <span class="muted" id="acc-msg" role="status"></span>
+        <button class="btn" id="acc-refresh" title="Get the newest numbers from your subscriptions now">Refresh</button>
+      </div>
+      <div class="routes" id="routes"><p class="muted">Loading…</p></div>
+    </div>
+
+    <h2 class="sr-only">Subscriptions and API budgets</h2>
+    <div class="accts" id="account-list"></div>
+
+    <div class="card">
+      <h2>Recent switches</h2>
+      <p class="sub muted">When something else started paying for your requests.</p>
+      <div id="events"><p class="muted">Loading…</p></div>
+    </div>
+
+    <div class="card">
+      <h2>Settings</h2>
+      <p class="sub muted">Included usage of your subscription pays first, then your API budgets in the order of their keys, then that subscription's usage credits (paid extra usage).</p>
+      <label class="setting"><input type="checkbox" id="use-api" checked><span>Use API budgets when a subscription runs out</span></label>
+      <label class="setting"><input type="checkbox" id="use-extra" checked><span>Allow usage credits when everything else runs out</span></label>
+      <p class="result" id="routing-msg" role="status"></p>
+    </div>
+    <p class="sr-only" id="acc-live" aria-live="polite"></p>
+  </section>
+
+  <section id="tab-usage" class="tab" hidden>
+    <div class="card">
+      <h2>All accounts</h2>
+      <p class="sub muted">What this usage would cost at API prices. For subscriptions it isn't a bill. For API budgets and other keys it's what you paid, except for monthly credits, which come with a subscription.</p>
+      <div id="history-note"></div>
+      <div id="account-table"><p class="muted">Loading…</p></div>
+      <p class="sub muted foot" id="history-scope"></p>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Limits</h2>
+        <button class="btn" id="edit-budgets">Edit budgets</button>
+      </div>
+      <p class="sub muted" id="limit-sub">How much of each limit is used. The dotted line is the pace from here on.</p>
+      <div id="limit-list" class="limit-list"><p class="muted">Loading…</p></div>
+      <details class="tableview" id="limit-tableview" hidden>
+        <summary>Table view</summary>
+        <div id="limit-tables"></div>
+      </details>
+    </div>
+
+    <div class="card" id="usage-chart">
+      <div class="controls">
+        <div class="seg" id="period" role="group" aria-label="Period">
+          <button data-v="day">Day</button>
+          <button data-v="week">Week</button>
+          <button data-v="month">Month</button>
+          <button data-v="quarter">Quarter</button>
+        </div>
+        <div class="seg" id="measure" role="group" aria-label="Show">
+          <button data-v="cost" title="What you paid on top of your subscriptions. Usage credits used by plain claude and codex sessions aren't in it.">Cost</button>
+          <button data-v="value" title="What the same usage would cost at API prices, with your subscriptions counted too">Value</button>
+        </div>
+        <label>Group by
+          <select id="by">
+            <option value="account">Subscription or budget</option>
+            <option value="key">Subscription or key</option>
+            <option value="model">Model</option>
+            <option value="billing">Paid by</option>
+            <option value="project">Project</option>
+            <option value="client">Tool</option>
+            <option value="provider">Provider</option>
+          </select>
+        </label>
+        <label>Range <select id="range"></select></label>
+        <label>Key <select id="keyfilter"><option value="">All keys</option></select></label>
+        <label class="check" id="managed-label"><input type="checkbox" id="managed"> Only API keys</label>
+      </div>
+      <h2 id="chart-title">Spend</h2>
+      <p class="sub muted" id="chart-sub"></p>
+      <p class="sub muted" id="chart-note"></p>
+      <div class="legend" id="legend"></div>
+      <div class="chart" id="chart"></div>
+      <details class="tableview">
+        <summary>Table view</summary>
+        <div id="series-table"></div>
+      </details>
+    </div>
+
+    <div class="card">
+      <h2 id="breakdown-title">Breakdown</h2>
+      <div class="scroll" id="breakdown"></div>
+    </div>
+  </section>
+
+  <section id="tab-requests" class="tab" hidden>
+    <div class="card">
+      <h2>Recent requests</h2>
+      <p class="sub muted">Every request your sessions made, newest first. “Included” means your subscription covered it at no extra cost. “Other API key” means a program used its own key, not one saved here.</p>
+      <div class="scroll" id="request-list"></div>
+      <button id="more" class="btn">Load more</button>
+    </div>
+  </section>
+
+  <section id="tab-keys" class="tab" hidden>
+    <div class="card">
+      <h2>Budgets</h2>
+      <p class="sub muted">What your API keys may spend each month. One budget can cover several keys.</p>
+      <div id="budgets"><p class="muted">Loading…</p></div>
+      <form id="add-budget" class="form add-budget" autocomplete="off">
+        <label>Add a budget <input name="name" placeholder="Name" required></label>
+        <label>Kind <select name="kind"><option value="monthly">Monthly budget</option><option value="credit">Monthly credit that comes with a subscription</option></select></label>
+        <label><span id="amount-label">US dollars per month</span> <input name="amount" inputmode="decimal" size="12" placeholder="Empty for no limit"></label>
+        <fieldset id="credit-fields" class="form" hidden disabled><legend class="sr-only">About the credit</legend></fieldset>
+        <button class="btn" type="submit">Add budget</button>
+        <p class="result" id="budget-result" aria-live="polite"></p>
+      </form>
+    </div>
+    <div class="card">
+      <h2>API keys</h2>
+      <p class="sub muted">Listed in the order they're used. The first key that is on and has budget left pays.</p>
+      <div id="key-list"><p class="muted">Loading…</p></div>
+      <p class="sub muted keys-path" id="keys-path"></p>
+    </div>
+    <div class="card">
+      <h2>Add a key</h2>
+      <p class="sub muted">Keys are used from top to bottom. When a key's budget is used up, the next key pays.</p>
+      <form id="add-key" class="form" autocomplete="off">
+        <label>Provider
+          <select name="provider"><option value="anthropic">Anthropic (Claude)</option><option value="openai">OpenAI (Codex)</option></select>
+        </label>
+        <label>Name <input name="label" placeholder="e.g. personal, side project" required></label>
+        <label class="grow">Key <input name="secret" type="password" placeholder="sk-…" required spellcheck="false"></label>
+        <label>Budget <select name="budget" id="add-budget-pick"></select></label>
+        <div id="new-budget" class="form" hidden>
+          <label>Name of the new budget <input name="budget_name" placeholder="e.g. Main"></label>
+          <label>US dollars per month <input name="budget_amount" inputmode="decimal" size="12" placeholder="Empty for no limit"></label>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn" id="add-test">Test</button>
+          <button type="submit" class="btn primary">Save key</button>
+        </div>
+        <p class="result" id="add-result" aria-live="polite"></p>
+      </form>
+    </div>
+    <div class="card" id="inactive-card" hidden>
+      <h2>Keys not saved here</h2>
+      <p class="sub muted">Keys you replaced or deleted stay listed so their history keeps its name. The keys themselves are not kept. “Other API key” means a program used its own key, not one saved here.</p>
+      <div class="scroll" id="inactive"></div>
+    </div>
+  </section>
+
+  <section id="tab-pricing" class="tab" hidden>
+    <div class="card" id="price-list"></div>
+  </section>
+</main>
+
+<div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+</body>
+</html>

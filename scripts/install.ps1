@@ -1,0 +1,106 @@
+<#
+.SYNOPSIS
+  Build everything in this repo and install it into <repo>\bin (on your user PATH).
+
+.DESCRIPTION
+  - Builds one Go program and installs it as cap, claude-auto and codex-auto (it acts on its
+    own file name), and AIUsageWidget from widget\.
+  - Nothing is stopped or replaced until all of it has compiled.
+  - Works while sessions are open: running .exe files are renamed aside and cleaned up on the
+    next install. The local proxy restarts, so open sessions pause for a few seconds.
+  - Finds the Claude and Codex logins in your home folder and adds new ones as accounts.
+  - Adds <repo>\bin to the user PATH and restricts secrets\ to the current user.
+  - Imports secrets\keys.env into secrets\keys.json if present.
+#>
+[CmdletBinding()]
+param([switch]$NoRestart, [switch]$NoWidget)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$bin = Join-Path $root 'bin'
+$go = (Get-Command go -ErrorAction SilentlyContinue).Source
+if (-not $go) { $go = Join-Path $env:LOCALAPPDATA 'Programs\Go\bin\go.exe' }
+if (-not (Test-Path $go)) { throw "Go not found. Install Go 1.27+ first." }
+
+Push-Location $root
+try {
+    # PowerShell 5.1 turns native stderr into errors under 'Stop'; git may legitimately fail here.
+    $ErrorActionPreference = 'SilentlyContinue'
+    $rev = (& git rev-parse --short=12 HEAD 2>$null)
+    if ($LASTEXITCODE -ne 0 -or -not $rev) { $rev = 'nogit' }
+    $dirty = (& git status --porcelain 2>$null)
+    if ($dirty) { $rev = "$rev-dirty" }
+    $ErrorActionPreference = 'Stop'
+    $version = "$rev+" + (Get-Date -Format 'yyyyMMddHHmmss')
+
+    New-Item -ItemType Directory -Force $bin | Out-Null
+    $tmp = Join-Path $bin 'cap.new.exe'
+    Write-Host "building $version"
+    & $go build -trimpath -ldflags "-s -w -X github.com/sshh12/coding-agent-proxies/internal/buildinfo.Version=$version" -o $tmp ./cmd/cap
+    if ($LASTEXITCODE -ne 0) { throw "go build failed" }
+
+    $widget = Join-Path $bin 'AIUsageWidget.exe'
+    $widgetNew = Join-Path $bin 'widget.new'
+    if (-not $NoWidget) { & (Join-Path $root 'widget\build.ps1') -Out $widgetNew | Out-Null }
+
+    # Stop the running proxy (it drains in-flight streams first).
+    $cap = Join-Path $bin 'cap.exe'
+    if (-not $NoRestart -and (Test-Path $cap)) { & $cap stop | Out-Host }
+
+    # Clean up binaries left aside by earlier installs (skips ones still running).
+    Get-ChildItem $bin -Filter '*.old-*' -ErrorAction SilentlyContinue | ForEach-Object {
+        try { Remove-Item $_.FullName -Force -ErrorAction Stop } catch {}
+    }
+    $stamp = Get-Date -Format 'yyyyMMddHHmmss'
+    foreach ($name in 'cap.exe', 'claude-auto.exe', 'codex-auto.exe') {
+        $dest = Join-Path $bin $name
+        if (Test-Path $dest) {
+            try { Remove-Item $dest -Force -ErrorAction Stop }
+            catch { Rename-Item $dest "$name.old-$stamp" }  # in use: Windows allows renaming a running exe
+        }
+        Copy-Item $tmp $dest
+    }
+    Remove-Item $tmp -Force
+
+    # PATH (user scope) - new terminals pick it up.
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    if (-not (($userPath -split ';') -contains $bin)) {
+        [Environment]::SetEnvironmentVariable('Path', ($userPath.TrimEnd(';') + ';' + $bin), 'User')
+        Write-Host "added $bin to your user PATH (open a new terminal)"
+    }
+
+    # Secrets: owner-only ACL.
+    $secrets = Join-Path $root 'secrets'
+    New-Item -ItemType Directory -Force $secrets | Out-Null
+    & icacls $secrets /inheritance:r /grant:r "$($env:USERNAME):(OI)(CI)F" /grant:r "SYSTEM:(OI)(CI)F" | Out-Null
+
+    $envFile = Join-Path $secrets 'keys.env'
+    if (Test-Path $envFile) {
+        & $cap keys import $envFile | Out-Host
+        Write-Host "keys imported into secrets\keys.json - you can delete secrets\keys.env"
+    }
+
+    # Not while an older proxy keeps running: it can't read the file this may upgrade.
+    if (-not $NoRestart) { & $cap accounts detect | Out-Host }
+
+    if (-not $NoRestart) { & $cap start | Out-Host }
+    & $cap status | Out-Host
+
+    if (-not $NoWidget) {
+        $first = -not (Test-Path $widget)
+        if (-not $first) { Start-Process $widget '--exit' -Wait }
+        foreach ($f in 'AIUsageWidget.exe', 'AIUsageWidget.exe.config') {
+            $dest = Join-Path $bin $f
+            if (Test-Path $dest) {
+                try { Remove-Item $dest -Force -ErrorAction Stop } catch { Rename-Item $dest "$f.old-$stamp" }
+            }
+            Move-Item (Join-Path $widgetNew $f) $dest
+        }
+        Remove-Item $widgetNew -Recurse -Force
+        # Shortcuts only the first time: later, "Start with Windows" in its menu is your choice.
+        if ($first) { Start-Process $widget '--install' -Wait }
+        Start-Process $widget
+        Write-Host 'AIUsageWidget is running. Look for the ring in the system tray.'
+    }
+}
+finally { Pop-Location }

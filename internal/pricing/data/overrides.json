@@ -1,0 +1,82 @@
+{
+  "_meta": {
+    "source": "Hand-maintained overrides for models newer than the pinned LiteLLM snapshot. Each entry cites its source; values are USD per token.",
+    "note": "Entries here win over litellm.json. Remove an entry once the pinned snapshot covers that model."
+  },
+  "models": {
+    "claude-fable-5-2": {
+      "_source": "Anthropic first-party pricing (Claude API reference, cached 2026-11-03): $8/$40 per MTok, cache read $0.20, 5m write 1.25x, 1h write 2x, fast mode 2x ($16/$80)",
+      "litellm_provider": "anthropic",
+      "mode": "chat",
+      "input_cost_per_token": 8e-06,
+      "output_cost_per_token": 4e-05,
+      "cache_read_input_token_cost": 2e-07,
+      "cache_creation_input_token_cost": 1e-05,
+      "cache_creation_input_token_cost_above_1hr": 1.6e-05,
+      "search_context_cost_per_query": 0.01,
+      "provider_specific_entry": { "fast": 2, "us": 1.1 }
+    },
+    "gpt-6.2-astra": {
+      "_source": "OpenAI API pricing page (developers.openai.com/api/docs/pricing, fetched 2026-11-25): standard, Fast (priority) and >272K long-context rates",
+      "litellm_provider": "openai",
+      "mode": "responses",
+      "input_cost_per_token": 8e-06,
+      "cache_read_input_token_cost": 4e-07,
+      "cache_creation_input_token_cost": 1e-05,
+      "cache_creation_input_token_cost_above_12hr": 2e-05,
+      "output_cost_per_token": 4e-05,
+      "input_cost_per_token_priority": 1.6e-05,
+      "cache_read_input_token_cost_priority": 8e-07,
+      "output_cost_per_token_priority": 8e-05,
+      "input_cost_per_token_above_272k_tokens": 1.6e-05,
+      "cache_read_input_token_cost_above_272k_tokens": 8e-07,
+      "cache_creation_input_token_cost_above_272k_tokens": 2e-05,
+      "cache_creation_input_token_cost_above_12hr_above_272k_tokens": 4e-05,
+      "output_cost_per_token_above_272k_tokens": 6e-05,
+      "search_context_cost_per_query": 0.01
+    },
+    "claude-opus-5-6": {
+      "_source": "Anthropic pricing page (platform.claude.com/docs/en/about-claude/pricing, read 2026-12-21)",
+      "litellm_provider": "anthropic",
+      "mode": "chat",
+      "input_cost_per_token": 4e-06,
+      "output_cost_per_token": 20e-06,
+      "cache_read_input_token_cost": 0.2e-06,
+      "cache_creation_input_token_cost": 5e-06,
+      "cache_creation_input_token_cost_above_1hr": 8e-06,
+      "search_context_cost_per_query": 0.01,
+      "provider_specific_entry": { "fast": 2, "us": 1.1 }
+    },
+    "claude-sonnet-5-6": {
+      "_source": "Anthropic pricing page (platform.claude.com/docs/en/about-claude/pricing, read 2026-12-21)",
+      "litellm_provider": "anthropic",
+      "mode": "chat",
+      "input_cost_per_token": 2e-06,
+      "output_cost_per_token": 10e-06,
+      "cache_read_input_token_cost": 0.1e-06,
+      "cache_creation_input_token_cost": 2.5e-06,
+      "cache_creation_input_token_cost_above_1hr": 4e-06,
+      "search_context_cost_per_query": 0.01,
+      "provider_specific_entry": { "us": 1.1 }
+    },
+    "gpt-6.3-astra": {
+      "_source": "OpenAI model page for gpt-6.3-astra (developers.openai.com, read 2026-12-21): same rates as gpt-6.2-astra, Fast twice Standard, long context above 272K",
+      "litellm_provider": "openai",
+      "mode": "responses",
+      "input_cost_per_token": 8e-06,
+      "cache_read_input_token_cost": 4e-07,
+      "cache_creation_input_token_cost": 1e-05,
+      "cache_creation_input_token_cost_above_12hr": 2e-05,
+      "output_cost_per_token": 4e-05,
+      "input_cost_per_token_priority": 1.6e-05,
+      "cache_read_input_token_cost_priority": 8e-07,
+      "output_cost_per_token_priority": 8e-05,
+      "input_cost_per_token_above_272k_tokens": 1.6e-05,
+      "cache_read_input_token_cost_above_272k_tokens": 8e-07,
+      "cache_creation_input_token_cost_above_272k_tokens": 2e-05,
+      "cache_creation_input_token_cost_above_12hr_above_272k_tokens": 4e-05,
+      "output_cost_per_token_above_272k_tokens": 6e-05,
+      "search_context_cost_per_query": 0.01
+    }
+  }
+}

@@ -1,0 +1,57 @@
+{
+ "schema": 1,
+ "now": "2026-12-21T17:40:00-08:00",
+ "version": "abc1234+20261221174000",
+ "started": "2026-12-21T09:00:00-08:00",
+ "routes": [
+  {"tool": "claude", "command": "claude-auto", "current": "work", "current_name": "Work", "source": "api", "source_name": "Main",
+   "model": "claude-fable-5-2", "last_used": "2026-12-21T17:39:12-08:00", "note": "Work's Fable limit is used up until Wed 12:00 AM."},
+  {"tool": "codex", "command": "codex-auto", "current": "codex", "current_name": "Codex", "source": "plan", "source_name": "Codex",
+   "model": "gpt-6.3-codex", "last_used": "2026-12-21T17:21:40-08:00", "note": ""}
+ ],
+ "accounts": [
+  {"id": "work", "kind": "plan", "tool": "claude", "name": "Work Claude", "short": "Work", "command": "", "plan": "Max 20x",
+   "current": true, "status": "ok", "note": "", "checked_at": "2026-12-21T17:38:00-08:00", "percent": 100, "severity": "critical",
+   "rows": [
+    {"type": "bar", "id": "5h", "label": "5-hour", "percent": 22, "value": "22%", "severity": "normal", "resets_at": "2026-12-21T20:10:00-08:00", "detail": "", "segments": null},
+    {"type": "bar", "id": "7d", "label": "Weekly, all models", "percent": 64, "value": "64%", "severity": "normal", "resets_at": "2026-12-23T00:00:00-08:00", "detail": "", "segments": null},
+    {"type": "bar", "id": "model:fable", "label": "Weekly, Fable", "percent": 100, "value": "100%", "severity": "critical", "resets_at": "2026-12-23T00:00:00-08:00", "detail": "", "segments": null},
+    {"type": "text", "id": "credits", "label": "Usage credits", "percent": null, "value": "off", "severity": "normal", "resets_at": null, "detail": "", "segments": null}
+   ]},
+  {"id": "home", "kind": "plan", "tool": "claude", "name": "Home Claude", "short": "Home", "command": "", "plan": "Max 5x",
+   "current": false, "status": "ok", "note": "", "checked_at": "2026-12-21T17:38:00-08:00", "percent": 41, "severity": "normal",
+   "rows": [
+    {"type": "bar", "id": "5h", "label": "5-hour", "percent": null, "value": "no active window", "severity": "normal", "resets_at": null, "detail": "", "segments": null},
+    {"type": "bar", "id": "7d", "label": "Weekly, all models", "percent": 41, "value": "41%", "severity": "normal", "resets_at": "2026-12-25T09:00:00-08:00", "detail": "", "segments": null},
+    {"type": "bar", "id": "model:fable", "label": "Weekly, Fable", "percent": 37, "value": "37%", "severity": "normal", "resets_at": "2026-12-25T09:00:00-08:00", "detail": "", "segments": null},
+    {"type": "bar", "id": "credits", "label": "Usage credits", "percent": 25, "value": "25%", "severity": "normal", "resets_at": null, "detail": "$12.50 of $50.00", "segments": null}
+   ]},
+  {"id": "codex", "kind": "plan", "tool": "codex", "name": "Codex", "short": "Codex", "command": "", "plan": "Pro",
+   "current": true, "status": "ok", "note": "", "checked_at": "2026-12-21T17:38:00-08:00", "percent": 24, "severity": "normal",
+   "rows": [
+    {"type": "bar", "id": "7d", "label": "Weekly", "percent": 24, "value": "24%", "severity": "normal", "resets_at": "2026-12-26T08:00:00-08:00", "detail": "", "segments": null}
+   ]},
+  {"id": "budget:main", "kind": "budget", "tool": "", "name": "Main", "short": "Main", "command": "", "plan": "API budget",
+   "current": false, "status": "ok", "note": "", "checked_at": "2026-12-21T17:40:00-08:00", "percent": 62.48, "severity": "normal",
+   "rows": [
+    {"type": "bar", "id": "month", "label": "Dec 2026", "percent": 62.48, "value": "62%", "severity": "normal", "resets_at": "2027-01-01T00:00:00-08:00",
+     "detail": "$312.40 of $500.00 · $13.52 today", "segments": [{"name": "Claude", "value": "$268.15", "share": 53.63}, {"name": "Codex", "value": "$44.25", "share": 8.85}]}
+   ]},
+  {"id": "budget:side-project", "kind": "budget", "tool": "", "name": "Side project", "short": "Side project", "command": "", "plan": "API budget",
+   "current": false, "status": "blocked", "note": "Used up. Nothing is billed to it until it resets.", "checked_at": "2026-12-21T17:40:00-08:00", "percent": 100, "severity": "critical",
+   "rows": [
+    {"type": "bar", "id": "month", "label": "Dec 2026", "percent": 100, "value": "100%", "severity": "critical", "resets_at": "2027-01-01T00:00:00-08:00",
+     "detail": "$100.36 of $100.00 · $0.00 today", "segments": [{"name": "Claude", "value": "$100.36", "share": 100}, {"name": "Codex", "value": "$0.00", "share": 0}]}
+   ]},
+  {"id": "budget:claude-credit", "kind": "budget", "tool": "", "name": "Claude API credit", "short": "Claude API credit", "command": "", "plan": "Monthly credit",
+   "current": false, "status": "ok", "note": "Only pays for claude -p and the Agent SDK, not for interactive sessions.", "checked_at": "2026-12-21T17:40:00-08:00", "percent": 36.95, "severity": "normal",
+   "rows": [
+    {"type": "bar", "id": "month", "label": "Dec 16 – Jan 16", "percent": 36.95, "value": "37%", "severity": "normal", "resets_at": "2027-01-16T09:00:00-08:00",
+     "detail": "$73.90 of $200.00 · $6.45 today", "segments": null}
+   ]}
+ ],
+ "events": [
+  {"ts": "2026-12-21T17:12:03-08:00", "tool": "claude", "model": "claude-fable-5-2", "from": "Work", "to": "Main", "reason": "Work's Fable limit reached"}
+ ],
+ "routing": {"no_api_credits": false, "no_usage_credits": false}
+}
