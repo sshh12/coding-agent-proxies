@@ -233,6 +233,28 @@ dl.meta dd { margin: 0; overflow-wrap: anywhere; }
 .setting input { margin: 3px 0 0; accent-color: var(--accent); }
 .setting input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
+.sync + .sync { border-top: 1px solid var(--grid); margin-top: 10px; padding-top: 10px; }
+.sync-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-height: 30px; }
+.sync-head .note { margin: 0; flex: 1 1 260px; }
+.sync .result { min-height: 0; }
+.sync .result:empty { display: none; }
+.sync .result p { margin: 4px 0 0; overflow-wrap: anywhere; }
+.sync-form { margin-top: 10px; padding: 12px 14px; border: 1px solid var(--ring); border-radius: 8px; background: var(--plane); }
+.sync-form > label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 13px; }
+.sync-form select { max-width: 100%; }
+.sync-form fieldset { border: 0; margin: 12px 0 0; padding: 0; min-width: 0; font-size: 13px; }
+.sync-form legend { padding: 0; }
+.sync-to { padding: 6px 0; border-top: 1px solid var(--grid); }
+.sync-to:first-of-type { margin-top: 6px; }
+.sync-to .check { display: flex; align-items: flex-start; gap: 8px; width: fit-content; overflow-wrap: anywhere; }
+.sync-to .check input { margin: 3px 0 0; accent-color: var(--accent); }
+.sync-to details, .sync-to .note { margin: 4px 0 0 21px; }
+.sync-to summary { cursor: pointer; color: var(--ink-2); width: fit-content; }
+.sync-to table { margin-top: 4px; width: auto; }
+.sync-to th, .sync-to td { padding: 4px 18px 4px 0; white-space: normal; overflow-wrap: anywhere; }
+.sync-form .hint { margin: 10px 0 0; font-size: 12.5px; }
+.sync-form .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+
 .controls .check:has(:disabled) { color: var(--muted); }
 
 @media (max-width: 640px) {

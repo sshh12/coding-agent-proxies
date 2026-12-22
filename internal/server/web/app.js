@@ -142,7 +142,7 @@ function setTab(name) {
   for (const b of document.querySelectorAll("#tabs button")) b.setAttribute("aria-selected", String(b.dataset.tab === name));
   for (const s of document.querySelectorAll(".tab")) s.hidden = s.id !== "tab-" + name;
   if (name !== "usage") banner(""); // its warnings belong to the usage numbers
-  ({ accounts: loadAccounts, usage: loadUsage, requests: () => loadRequests(true), keys: loadKeys, pricing: loadPricing })[name]();
+  ({ accounts: () => { loadAccounts(); if (!syncOpen) loadSync(); }, usage: loadUsage, requests: () => loadRequests(true), keys: loadKeys, pricing: loadPricing })[name]();
 }
 document.getElementById("tabs").addEventListener("click", (e) => { if (e.target.dataset.tab) setTab(e.target.dataset.tab); });
 
@@ -450,6 +450,136 @@ for (const [id, field] of [["use-api", "no_api_credits"], ["use-extra", "no_usag
     if (statusDoc) renderAccounts(); // shows what is really set, also after a failure
   });
 }
+
+// ---------- account settings -----------------------------------------------------------
+// Accounts of one program can have different settings. This says so, and copies one account's
+// to the others. It works for any number of accounts.
+
+const PROGRAM = { claude: "Claude", codex: "Codex" };
+let syncDoc = null; // GET /api/settings
+let syncOpen = null; // {tool, from, to: null | [accounts with changes], picked: Set, busy, error}
+let syncDone = {}; // tool -> lines about the last copy
+let syncSeq = 0;
+
+const listed = (names) => names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+const count = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+async function loadSync() {
+  try { syncDoc = await api("/api/settings"); } catch { return; } // the status above already says when nothing answers
+  if (syncOpen && !syncDoc.tools.some((t) => t.tool === syncOpen.tool)) syncOpen = null;
+  renderSync();
+}
+
+function syncLine(t) {
+  const n = t.accounts.length, all = n === 2 ? "Both" : `All ${n}`, broken = t.accounts.filter((a) => a.error);
+  if (broken.length) return ["warn", broken.map((a) => `${a.name}: ${a.error}.`).join(" ")];
+  if (t.same) return ["check", `${all} ${PROGRAM[t.tool]} accounts have the same settings.`];
+  return ["info", `Your ${n} ${PROGRAM[t.tool]} accounts don't have the same settings.`];
+}
+
+function syncTarget(a) {
+  const changes = a.changes || [], busy = syncOpen.busy;
+  const left = [];
+  if ((a.servers || []).length) left.push(`Add ${count(a.servers.length, "MCP server")} there yourself with \`claude mcp add\`: ${listed(a.servers)}.`);
+  if ((a.plugins || []).length) left.push(`Install ${count(a.plugins.length, "plugin")} there yourself with \`/plugin\`: ${listed(a.plugins)}.`);
+  return el("div", { class: "sync-to", "data-k": a.id },
+    el("label", { class: "check" }, el("input", { type: "checkbox", value: a.id, checked: syncOpen.picked.has(a.id), disabled: busy || !changes.length }),
+      el("span", {}, a.name, changes.length || a.error ? null : el("span", { class: "muted", text: " · already the same" }))),
+    a.error ? el("p", { class: "note err-text" }, icon("warn"), el("span", { text: `${a.error}.` })) : null,
+    changes.length ? el("details", { open: syncOpen.to.filter((x) => (x.changes || []).length).length === 1 },
+      el("summary", { text: count(changes.length, "change") }),
+      el("table", {}, el("thead", {}, el("tr", {}, ...["Setting", "Now", "After"].map((h) => el("th", { scope: "col", text: h })))),
+        el("tbody", {}, ...changes.map((c) => el("tr", {}, el("td", { text: c.name }), el("td", { class: "muted", text: c.now }), el("td", { text: c.new })))))) : null,
+    ...left.map((text) => el("p", { class: "note" }, icon("info"), el("span", {}, ...withCode(text)))));
+}
+
+function syncForm(t) {
+  const o = syncOpen, picked = o.to ? o.to.filter((a) => o.picked.has(a.id)) : [];
+  return el("form", { class: "sync-form", "data-k": "form", "aria-label": `Sync ${PROGRAM[t.tool]} settings` },
+    el("label", {}, "Use the settings of ", el("select", { name: "from", disabled: o.busy }, ...t.accounts.map((a) => el("option", { value: a.id, text: a.name, selected: a.id === o.from })))),
+    o.to ? el("fieldset", {}, el("legend", { text: "Copy them to" }), ...o.to.map(syncTarget)) : o.error ? null : el("p", { class: "hint muted", text: "Comparing…" }),
+    el("p", { class: "hint muted", text: "Logins, conversations and memory stay with each account. What gets replaced is saved in its settings-backup folder first." }),
+    el("p", { class: "result err-text", role: "alert", text: o.error || "" }),
+    el("div", { class: "actions" },
+      el("button", { class: "btn primary", type: "submit", "aria-busy": o.busy ? "true" : null, disabled: !picked.length, text: o.busy ? "Copying…" : picked.length > 1 ? `Sync ${picked.length} accounts` : "Sync settings" }),
+      el("button", { class: "btn", type: "button", "data-cancel": "", disabled: o.busy, text: "Cancel" })));
+}
+
+function renderSync() {
+  const tools = (syncDoc && syncDoc.tools) || [], host = document.getElementById("sync-list");
+  document.getElementById("sync-card").hidden = !tools.length;
+  const active = document.activeElement, had = host.contains(active) ? active.name || active.value || active.className : null;
+  const open = new Map([...host.querySelectorAll(".sync-to")].map((n) => [n.dataset.k, n.querySelector("details")?.open]));
+  host.replaceChildren(...tools.map((t) => {
+    const [mark, text] = syncLine(t), mine = syncOpen && syncOpen.tool === t.tool;
+    return el("div", { class: "sync", "data-k": t.tool },
+      el("div", { class: "sync-head" }, el("p", { class: "note" }, icon(mark), el("span", { text })),
+        t.same || mine ? null : el("button", { class: "btn", type: "button", "data-sync": t.tool, "aria-label": `Sync ${PROGRAM[t.tool]} settings`, text: "Sync settings" })),
+      mine ? syncForm(t) : null,
+      el("div", { class: "result", role: "status" }, ...(syncDone[t.tool] || []).map(([cls, line]) => el("p", { class: cls, text: line }))));
+  }));
+  for (const n of host.querySelectorAll(".sync-to")) if (open.get(n.dataset.k) !== undefined && n.querySelector("details")) n.querySelector("details").open = open.get(n.dataset.k);
+  if (had !== null) { // everything was drawn again: back to the same control, or the closest one left
+    const same = [...host.querySelectorAll("select, input, button")].find((n) => !n.disabled && (n.name || n.value || n.className) === had);
+    (same || host.querySelector("select:not(:disabled), button:not(:disabled)"))?.focus({ preventScroll: true });
+  }
+}
+
+async function compareSync() {
+  const o = syncOpen, seq = ++syncSeq;
+  Object.assign(o, { to: null, error: "", picked: new Set() });
+  renderSync();
+  try {
+    const d = await api(`/api/settings?from=${encodeURIComponent(o.from)}`);
+    if (syncOpen !== o || seq !== syncSeq) return;
+    o.to = d.to;
+    o.picked = new Set(d.to.filter((a) => (a.changes || []).length).map((a) => a.id));
+  } catch (e) {
+    if (syncOpen !== o || seq !== syncSeq) return;
+    o.error = `Couldn't compare: ${e.message}.`;
+  }
+  renderSync();
+}
+
+document.getElementById("sync-list").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-sync]");
+  if (b) {
+    const t = syncDoc.tools.find((x) => x.tool === b.dataset.sync);
+    syncOpen = { tool: t.tool, from: (t.accounts.find((a) => a.current && !a.error) || t.accounts.find((a) => !a.error) || t.accounts[0]).id };
+    syncDone = {};
+    compareSync();
+    document.querySelector("#sync-list select")?.focus({ preventScroll: true });
+  } else if (e.target.closest("[data-cancel]")) {
+    const tool = syncOpen.tool;
+    syncOpen = null;
+    renderSync();
+    document.querySelector(`#sync-list [data-sync="${tool}"]`)?.focus({ preventScroll: true });
+  }
+});
+document.getElementById("sync-list").addEventListener("change", (e) => {
+  if (e.target.name === "from") { syncOpen.from = e.target.value; compareSync(); }
+  else if (e.target.type === "checkbox") { syncOpen.picked[e.target.checked ? "add" : "delete"](e.target.value); renderSync(); }
+});
+document.getElementById("sync-list").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const o = syncOpen;
+  if (!o || o.busy || !o.to) return;
+  const from = syncDoc.tools.find((t) => t.tool === o.tool).accounts.find((a) => a.id === o.from).name;
+  o.busy = true; o.error = "";
+  renderSync();
+  try {
+    const d = await api("/api/settings", { method: "POST", body: JSON.stringify({ from: o.from, to: [...o.picked] }) });
+    const good = d.accounts.filter((a) => !a.error);
+    syncDone[o.tool] = [
+      ...(good.length ? [["ok-text", `${listed(good.map((a) => a.name))} now ${good.length > 1 ? "have" : "has"} the settings of ${from}. Open sessions may need a restart to use them.`]] : []),
+      ...good.filter((a) => a.saved).map((a) => ["muted", `The old settings of ${a.name} are in ${a.saved}`]),
+      ...d.accounts.filter((a) => a.error).map((a) => ["err-text", `Not copied to ${a.name}: ${a.error}.`])];
+    syncOpen = null;
+    await loadSync();
+  } catch (err) { o.error = `Not copied: ${err.message}.`; }
+  o.busy = false;
+  renderSync();
+});
 
 // ---------- usage tab -----------------------------------------------------------------
 
@@ -1720,4 +1850,4 @@ setInterval(() => { // sooner while older conversations are still being read, be
 }, 5000);
 setInterval(() => { if (state.tab === "keys" && !document.hidden) loadKeys(); }, 15000);
 setInterval(() => { if (state.tab === "accounts" && !document.hidden) loadAccounts(); }, 5000);
-document.addEventListener("visibilitychange", () => { if (state.tab === "accounts" && !document.hidden) loadAccounts(); });
+document.addEventListener("visibilitychange", () => { if (state.tab === "accounts" && !document.hidden) { loadAccounts(); if (!syncOpen) loadSync(); } });

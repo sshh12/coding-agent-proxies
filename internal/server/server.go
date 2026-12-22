@@ -99,6 +99,8 @@ type Server struct {
 	shutdown chan struct{}
 	remote   bool
 	index    *template.Template
+
+	settingsMu sync.Mutex // one copy of settings at a time
 }
 
 // PIDInfo is written to data/cap.pid while serving.

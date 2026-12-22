@@ -19,8 +19,8 @@ that runs out, your API keys take over, up to monthly budgets you set. The conve
   budget, while Opus stays on your subscription. When the limit resets, so does this.
 * **Budgets for API keys.** Give one key, or several together, an amount per month. When it is used up,
   the next key takes over.
-* **Several accounts.** Use more than one Claude or ChatGPT subscription, and move a running conversation from
-  one to the other with a single key press.
+* **Any number of accounts.** Add all your Claude and ChatGPT subscriptions, and move a conversation from one to
+  another with a single key press.
 * **One place to see everything.** A dashboard and a desktop widget show what is left, what it cost, and when
   you would run out.
 * **Nothing new to learn.** All the usual options work (`claude-auto --resume`, `codex-auto exec ...`), with your
@@ -127,6 +127,9 @@ To add a second Claude account, sign in with a folder of its own, then let `cap`
 $env:CLAUDE_CONFIG_DIR = "$HOME\.claude-work"; claude
 cap accounts detect
 ```
+
+Every account has its own settings, such as the permission mode and your skills. **Sync settings** in the dashboard copies one
+account's to the others, so a conversation behaves the same after it moves.
 
 ### API keys and budgets
 

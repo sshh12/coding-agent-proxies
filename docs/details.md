@@ -5,6 +5,7 @@ The [README](../README.md) is the place to start. This page has the exact rules,
 * [Words](#words)
 * [What pays, exactly](#what-pays-exactly)
 * [Accounts](#accounts)
+* [The same settings on every account](#the-same-settings-on-every-account)
 * [API keys and budgets](#api-keys-and-budgets)
 * [A subscription's monthly API credit](#a-subscriptions-monthly-api-credit)
 * [What is counted](#what-is-counted)
@@ -63,6 +64,23 @@ cap accounts rename claude-work "Work Claude" --short Work
 
 The local proxy passes on the login that Claude Code or Codex sent with the request, only to the provider it belongs to. It
 reads login files to ask how much usage is left. It never copies, stores or renews a login.
+
+## The same settings on every account
+
+Claude Code and Codex keep settings per account, and a conversation that moves gets the settings of the account it moves to. So it
+could suddenly stop asking for permission, or miss a skill. When your accounts differ, the **Overview** tab says so. **Sync settings**
+there shows what would change and copies one account's settings to all the others, or to the ones you choose.
+
+| | Claude Code | Codex |
+| --- | --- | --- |
+| Made the same | `settings.json` | `config.toml` |
+| Added or replaced | `CLAUDE.md`, `keybindings.json`, agents, commands, output styles, rules, skills | `AGENTS.md`, prompts, rules, skills |
+| Stays as it is | the login and settings about signing in, conversations, memory | the same |
+| To do yourself | MCP servers added with `claude mcp add`, installing plugins. The dashboard lists what is missing | |
+
+* What gets replaced is saved in a `settings-backup` folder in that account's folder first.
+* Skills, agents and the like that only the other account has stay there.
+* It copies once, when you press the button. Later changes aren't copied by themselves.
 
 ## API keys and budgets
 
@@ -187,7 +205,7 @@ cap pricing update --tag v1.111.0      # for development: change the built-in li
 ## How sessions are connected
 
 * **One Go program** (`bin/cap.exe`) is installed under several names. It acts on its own name.
-* **Your settings are used, never changed.** Claude Code gets its address through the environment. Codex keeps its built-in `openai`
+* **Your settings are used, and only changed if you press Sync settings.** Claude Code gets its address through the environment. Codex keeps its built-in `openai`
   provider and only its address changes (`-c openai_base_url=...`), which is what keeps `codex resume` working.
 * **API keys are added by the local proxy.** Claude Code, Codex and the commands they run get a local access token instead.
 * **The widget** (`widget/`, C#) only draws what the local proxy says at `/api/status`.

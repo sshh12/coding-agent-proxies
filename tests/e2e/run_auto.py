@@ -83,7 +83,7 @@ class World:
         keys.write_text("ANTHROPIC_API_KEY=sk-ant-api03-fakefakefakefake\nOPENAI_API_KEY=sk-proj-fakefakefakefake\n")
         self.cap("keys", "import", keys)
         for tool, id, name in (("claude", "alt", "Alt"), ("claude", "claude", "Claude"), ("codex", "codex", "Codex")):
-            self.cap("accounts", "add", "--tool", tool, "--id", id, "--name", "Personal " + name, "--short", name, "--dir", self.dir / id)
+            self.cap("accounts", "add", "--tool", tool, "--id", id, "--name", "My " + name, "--short", name, "--dir", self.dir / id)
         self.server = subprocess.Popen([bin / "cap.exe", "serve"], env=self.env, stdout=open(self.dir / "proxy.log", "w"), stderr=subprocess.STDOUT)
         for _ in range(100):
             try:
@@ -235,7 +235,7 @@ def test_codex_order(w):
 def test_claude_session(w):
     t = w.term("claude-auto", "--model", "haiku")
     try:
-        t.wait_for(r"claude-auto ▸ Using Personal Alt: included usage first, then the Main API budget", 30, where="all")
+        t.wait_for(r"claude-auto ▸ Using My Alt: included usage first, then the Main API budget", 30, where="all")
         claude_ready(t)
         claude_ask(t, "ping one", r"pong-from-alt")
         w.p.mode = {"alt": "spent"}
@@ -248,7 +248,7 @@ def test_claude_session(w):
         t.wait_for(r"Press s to continue this conversation on Claude", 40, where="all")
         time.sleep(0.5)
         t.send("s")
-        t.wait_for(r"Using Personal Claude's included usage\. No API budget after that", 30, where="all")
+        t.wait_for(r"Using My Claude's included usage\. No API budget after that", 30, where="all")
         t.wait_for(r"ping two", 60, where="screen")  # the conversation is there
         claude_ready(t)
         claude_ask(t, "ping four", r"pong-from-claude")
