@@ -66,7 +66,7 @@ Accounts, keys and budget
   apx accounts                 list your plans (detect | add | rename | remove)
   apx routing [show | check FILE | apply FILE | preview TOOL]    manage routing rules
   apx keys list | import <file.env> | test [key-id]
-  apx limit [show] | set AMOUNT [BUDGET] | off [BUDGET]   monthly API budgets. Applies at once
+  apx limit [show] [--json] | set AMOUNT [BUDGET] | off [BUDGET]   monthly API budgets. Applies at once
 
 The local proxy: the background program that sessions go through. It starts by itself
   apx status | start | stop | restart

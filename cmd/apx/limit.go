@@ -17,16 +17,17 @@ func cmdLimit(args []string) int {
 		Error   string          `json:"error"`
 	}
 	sub := "show"
-	if len(args) > 0 {
+	if len(args) > 0 && args[0] != "--json" {
 		sub, args = args[0], args[1:]
 	}
+	asJSON := len(args) == 1 && args[0] == "--json"
 	put := func(amount *float64, budget []string) error {
 		b, _ := json.Marshal(map[string]any{"monthly_usd": amount, "budget": strings.Join(budget, " ")})
 		return adminCall("PUT", "/api/limits", string(b), &out)
 	}
 	var err error
 	switch {
-	case sub == "show" || sub == "status":
+	case (sub == "show" || sub == "status") && (len(args) == 0 || asJSON):
 		err = adminCall("GET", "/api/limits", "", &out)
 	case sub == "set" && len(args) > 0:
 		v, perr := strconv.ParseFloat(strings.TrimPrefix(args[0], "$"), 64)
@@ -37,7 +38,7 @@ func cmdLimit(args []string) int {
 	case sub == "off" || sub == "clear" || sub == "unset":
 		err = put(nil, args)
 	default:
-		fmt.Fprintln(os.Stderr, "usage: apx limit [show] | set AMOUNT [BUDGET] | off [BUDGET]")
+		fmt.Fprintln(os.Stderr, "usage: apx limit [show] [--json] | set AMOUNT [BUDGET] | off [BUDGET]")
 		return 2
 	}
 	if err != nil {
@@ -46,12 +47,21 @@ func cmdLimit(args []string) int {
 	if out.Error != "" {
 		return die(fmt.Errorf("%s", out.Error))
 	}
+	if asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(out.Budgets); err != nil {
+			return die(err)
+		}
+		return 0
+	}
 	printBudgets(out.Budgets)
 	return 0
 }
 
 func printBudgets(budgets []limits.Status) {
 	for _, b := range budgets {
+		fmt.Printf("[%s] ", b.ID)
 		switch {
 		case b.Credit != nil:
 			note := ""

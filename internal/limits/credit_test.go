@@ -60,6 +60,12 @@ func TestCredit(t *testing.T) {
 	if s = see(); !s.Blocked || s.Problem(keystore.Anthropic, false) != "the Ultra credit is used up" || tr.Status(fp("a"), now).SpentUSD != 7 {
 		t.Errorf("%+v", s)
 	}
+	if preview := s.WithBalance(usd(12)); preview.Blocked || *preview.SpendableUSD() != 10 || !see().Blocked {
+		t.Errorf("credit preview %+v", preview)
+	}
+	if preview := s.WithBalance(usd(2)); !preview.Blocked || *preview.SpendableUSD() != 0 {
+		t.Errorf("preview ignored reserve: %+v", preview)
+	}
 	// A new calendar month changes nothing for it.
 	now = time.Date(2027, 1, 5, 0, 0, 0, 0, time.UTC)
 	rows = append(rows, row{entered.Add(3 * time.Hour), fp("b"), 100})
@@ -83,6 +89,9 @@ func TestCredit(t *testing.T) {
 	d.Budgets[1].Credit = &keystore.Credit{Expires: expires, LeftUSD: usd(126), LeftAt: entered}
 	if s = see(); !s.Blocked || !strings.Contains(s.Why, "expired") {
 		t.Errorf("without a subscription: %+v", s)
+	}
+	if preview := s.WithBalance(usd(200)); !preview.Blocked || preview.Why != s.Why {
+		t.Errorf("preview renewed expired credit: %+v", preview)
 	}
 	c := keystore.Credit{Expires: time.Date(2027, 1, 31, 12, 0, 0, 0, time.UTC)}
 	if from, to, n := c.Period(time.Date(2027, 2, 10, 0, 0, 0, 0, time.UTC)); n != 1 || from.Day() != 31 || to.Month() != time.February || to.Day() != 28 {

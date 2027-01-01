@@ -41,7 +41,8 @@ type Payment struct {
 type Session struct {
 	Tool, Account, ProjectAccount, Project, Model string
 	App, Fast, LoginFailed, DeferOverage          bool
-	AssumeExhausted                               bool // preview only, after the start decision
+	AssumeExhausted                               bool                // preview only, after the start decision
+	AssumeBudgetLeft                              map[string]*float64 // preview only, by budget ID
 }
 
 func (q Session) freeReview() bool {
@@ -65,7 +66,7 @@ func (p *Proxy) Select(ctx context.Context, d *keystore.Data, q Session, failed 
 	var out Selection
 	var runway map[string]*float64
 	if d.Policy.NeedsForecast() && p.Runways != nil {
-		runway = p.Runways(ctx, d, q.Model, now)
+		runway = p.Runways(ctx, d, q, now)
 	}
 	var funding fundingOptions
 	if !q.freeReview() {
@@ -226,7 +227,7 @@ func (p *Proxy) funding(d *keystore.Data, q Session, failed map[string]string, r
 			Runway: runway["budget:"+key.Budget]}
 		labels[key.ID] = key.Name()
 		if why == "" && p.Limiter != nil {
-			st := p.Limiter.Status(fp, now)
+			st := p.Limiter.Status(fp, now).WithBalance(q.AssumeBudgetLeft[key.Budget])
 			why = st.Problem(key.Provider, q.App)
 			if st.Credit == nil && st.Blocked {
 				why = fmt.Sprintf("%s API budget is used up (resets %s)", st.Name, plan.When(st.To, now))
@@ -237,12 +238,9 @@ func (p *Proxy) funding(d *keystore.Data, q Session, failed map[string]string, r
 			if st.Credit != nil {
 				c.Source = routing.Credit
 			}
-			if st.LimitUSD != nil && *st.LimitUSD > 0 {
-				left := *st.LimitUSD - st.SpentUSD
-				if st.Credit != nil {
-					left -= st.Credit.ReserveUSD
-				}
-				c.Remaining, c.USD = number(100*left / *st.LimitUSD), number(left)
+			c.USD = st.SpendableUSD()
+			if c.USD != nil && st.LimitUSD != nil && *st.LimitUSD > 0 {
+				c.Remaining = number(100 * (*c.USD) / *st.LimitUSD)
 			}
 			labels[key.ID] = st.Name + " API budget"
 			if st.Credit != nil {

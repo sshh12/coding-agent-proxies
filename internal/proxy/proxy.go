@@ -131,7 +131,7 @@ type Proxy struct {
 	AllowPassthrough bool
 	Metrics          *Metrics
 	Limiter          Limiter // optional monthly budgets for the API keys
-	Runways          func(context.Context, *keystore.Data, string, time.Time) map[string]*float64
+	Runways          func(context.Context, *keystore.Data, Session, time.Time) map[string]*float64
 	Plans            *plan.Tracker // subscriptions, for auto sessions
 	ChatGPT          *url.URL      // where a ChatGPT login's requests go
 	StrikeGap        time.Duration // tests only: how far apart rate limits count, instead of the wait asked for

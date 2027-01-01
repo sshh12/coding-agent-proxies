@@ -568,6 +568,67 @@ handoff
 	}
 }
 
+func TestPreviewBudgetBalances(t *testing.T) {
+	e := setupAuto(t)
+	now := time.Now()
+	amount, grant := 2000.0, 100.0
+	if err := e.srv.keys.Update(func(d *keystore.Data) error {
+		d.Budgets[0].MonthlyUSD = &amount
+		d.Budgets = append(d.Budgets, keystore.Budget{ID: "grant", Name: "Grant", MonthlyUSD: &grant,
+			Credit: &keystore.Credit{Expires: now.Add(24 * time.Hour)}}, keystore.Budget{ID: "other", Name: "Other"})
+		d.Keys = append(d.Keys, keystore.Key{ID: "grant", Provider: keystore.Anthropic, Budget: "grant", Secret: "sk-ant-api03-grant"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fp := keystore.Fingerprint(antKey)
+	e.srv.limits.Observe(now, fp, amount+2)
+	e.srv.forecasts.at = now
+	e.srv.forecasts.rates = map[string]float64{"budget:main": 500}
+	rules := `start
+ login if eligible(api_budget) and account = alt
+ login if account = claude
+live
+ api_credit if usd_left >= 10
+ api_budget if remaining >= 50% and usd_left >= 1000 and runway >= 2h
+handoff
+ off
+`
+	const path = "/api/routing/preview?tool=claude&exhausted=1"
+	preview := func(query string, left, credit float64, wantSub, wantPay string) {
+		t.Helper()
+		input := RoutingPreview{Rules: rules, BudgetLeft: map[string]*float64{"main": &left, "grant": &credit}}
+		body, _ := json.Marshal(input)
+		var out AutoInfo
+		if st := e.admin(t, "POST", path+query, string(body), &out); st != 200 || out.Account != wantSub ||
+			strings.Join(out.Payments, ",") != wantPay || out.BudgetLeft["main"] == nil || *out.BudgetLeft["main"] != left {
+			t.Fatalf("preview %g/%g: %d %+v", left, credit, st, out)
+		}
+	}
+	preview("", 1000, 11, "alt", "Team API budget")
+	preview("&once=1", 1000, 11, "alt", "Grant API credit,Team API budget")
+	preview("&once=1", 999.99, 10.99, "alt", "")
+	preview("&once=1", 0, 11, "claude", "Grant API credit")
+	e.srv.plans.BlockKey(fp, "paused", time.Minute)
+	preview("", 2000, 0, "claude", "")
+	e.srv.plans.KeyWorked(fp)
+	if got := e.preview(t, "tool=claude&exhausted=1", rules); got.Account != "claude" || len(got.Payments) != 0 {
+		t.Fatal("preview leaked into later decisions", got)
+	}
+	if st := e.srv.limits.Status(fp, time.Now()); !st.Blocked || st.SpentUSD != amount+2 || e.srv.keys.Data().Rules != routing.Default || e.p.count() != 0 {
+		t.Fatal("preview changed live state or sent a request", st)
+	}
+	for _, value := range []string{`{"main":2001}`, `{"main":-1}`, `{"main":null}`, `{"missing":1}`, `{"other":50}`} {
+		body := `{"rules":"start\n login\nlive\n included\nhandoff\n off","budget_left":` + value + "}"
+		if st := e.admin(t, "POST", path, body, nil); st != 400 {
+			t.Fatal("invalid simulated balance accepted", value, st)
+		}
+	}
+	if st := e.admin(t, "POST", "/api/routing", `{"rules":"start\n login\nlive\n included\nhandoff\n off","budget_left":{"main":99}}`, nil); st != 400 {
+		t.Fatal("save accepted preview settings")
+	}
+}
+
 func TestSpentRunwayAndFastExit(t *testing.T) {
 	e := setupAuto(t)
 	e.srv.plans.Apply("alt", full(false, 100))

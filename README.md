@@ -118,14 +118,20 @@ history in the current checkout, so two folders with the same name can have diff
 You can also test a draft from the terminal. Preview uses local readings and sends no model requests.
 
 ```powershell
-apx routing show | Set-Content -Encoding utf8 routes.txt
+apx limit                       # IDs and balances for each budget
+apx routing show | Set-Content -Encoding utf8 original.txt
+Copy-Item original.txt routes.txt
 # Edit routes.txt, then check the draft before applying it.
 apx routing check routes.txt
 apx routing preview claude --rules routes.txt --account work --exhausted
 apx routing preview claude --rules routes.txt --print
 apx routing preview codex --rules routes.txt --project .
-apx routing apply routes.txt
+apx routing preview codex --rules routes.txt --project-name "Client App" --exhausted --budget-left company=25
+apx routing apply routes.txt --if-current original.txt
 ```
+
+`--budget-left` simulates a dollar balance for one preview. Repeat it to test several budgets together.
+`--if-current` protects changes someone saved while you were editing.
 
 See the [rule reference](docs/details.md#routing-rules) and [six complete examples](docs/routing-examples.md)
 for API-first routing, project-specific accounts and reserving part of a shared budget. Clients that connect

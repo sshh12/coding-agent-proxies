@@ -59,23 +59,57 @@ Open **Overview → Routing rules** to edit, preview and save. The CLI works wit
 Preview checks local state without sending a model request or saving a draft.
 
 ```powershell
-apx routing show | Set-Content -Encoding utf8 routes.txt
+apx routing show | Set-Content -Encoding utf8 original.txt
+Copy-Item original.txt routes.txt
+# Edit routes.txt.
 apx routing check routes.txt
 apx routing preview claude --rules routes.txt --project . --model opus
 apx routing preview claude --rules routes.txt --print
 apx routing preview claude --account work --exhausted
 apx routing preview codex --rules routes.txt --account work --json
-apx routing apply routes.txt
+apx routing apply routes.txt --if-current original.txt
 ```
 
 Use `-` for standard input wherever a file is accepted. For example, `apx routing show | apx routing check -`
-validates the saved program. `--fast` models Claude fast mode. Omitting `--project` uses the current directory
-in the CLI. A blank project in the dashboard previews a new project. Changes apply on the next request.
-Invalid programs leave the last saved rules intact.
+validates the saved program. `--fast` models Claude fast mode. By default, preview uses the current folder.
+Use `--project DIR` for a checkout and its login history, or `--project-name "Client App"` to match a
+Usage label without looking up history. A blank project in the dashboard previews a new project.
+`apx routing apply routes.txt` validates and saves. Add `--if-current original.txt` to reject the save
+if the active rules have changed since you exported them. Changes apply on the next request.
 
 Use **Simulate plan limit** or `--exhausted` to see what happens when the selected login reaches its limit.
-The simulation uses current API balances and other logins' current limits. It leaves stored usage unchanged.
-For a budget that resets at midnight, the first request after midnight checks the new balance automatically.
+The simulation uses current readings for all other inputs. For a budget that resets at midnight, the
+first request after midnight checks the new balance automatically.
+
+### Test a budget cutoff
+
+Run `apx limit` to find budget IDs in brackets. `apx limit --json` returns each budget's ID, name, limit,
+balance and reset time. For example, to keep the last $25 of budget `main` for other projects, replace
+the bare `api_budget` line under `live` with these three rules.
+
+```text
+  api_budget unless project = "Side project"
+  api_budget if budget = main and usd_left >= 25
+  api_budget unless budget = main
+```
+
+With this draft, the project can still use `main` at $25. It skips that budget at $24.99. Other named
+projects can use it at either balance. The proxy checks completed spend, so requests already in flight
+can take the balance below the cutoff.
+
+```powershell
+apx routing preview claude --rules routes.txt --project-name "Side project" --exhausted --budget-left main=24.99
+apx routing preview claude --rules routes.txt --project-name "Side project" --exhausted --budget-left main=25
+apx routing preview codex --rules routes.txt --project-name "Other" --exhausted --budget-left main=24.99 --json
+```
+
+`--budget-left ID=USD` accepts a budget ID or display name and a balance from zero to the monthly limit.
+Repeat it for different budgets. Unlimited budgets have no balance to simulate. For credits, enter the
+balance before the reserve. The proxy still checks the provider, key health, credit dates and request type.
+The preview recalculates eligibility, percentage left and time remaining using the recent pace.
+`--json` includes simulated amounts in `assumed_budget_left`. Previews leave actual balances and rules unchanged.
+
+### Starter rules
 
 The initial program is below. A migration preserves existing spending opt-outs by leaving out those live sources.
 

@@ -19,6 +19,28 @@ type ruleEdit struct {
 	Previous *string `json:"previous,omitempty"`
 }
 
+// RoutingPreview is accepted only by the admin preview endpoint. A preview
+// uses the same balances as 'apx limit', before any credit reserve.
+type RoutingPreview struct {
+	Rules      string              `json:"rules"`
+	BudgetLeft map[string]*float64 `json:"budget_left,omitempty"`
+}
+
+func (p RoutingPreview) validateBalances(d *keystore.Data) error {
+	for id, left := range p.BudgetLeft {
+		b := d.Budget(id)
+		switch {
+		case b == nil:
+			return fmt.Errorf("unknown budget %q. See apx limit", id)
+		case b.MonthlyUSD == nil:
+			return fmt.Errorf("budget %q is unlimited and has no remaining balance", id)
+		case left == nil || *left < 0 || *left > *b.MonthlyUSD:
+			return fmt.Errorf("balance for %q must be between 0 and %g USD", id, *b.MonthlyUSD)
+		}
+	}
+	return nil
+}
+
 func (s *Server) apiRouting(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		var edit ruleEdit
@@ -44,24 +66,26 @@ func (s *Server) apiRouting(w http.ResponseWriter, r *http.Request) {
 // AutoInfo is the launcher and preview view. Never serialize the underlying
 // selection, which references the actual provider keys.
 type AutoInfo struct {
-	Account        string   `json:"account"`
-	Name           string   `json:"name"`
-	ProjectAccount string   `json:"project_account,omitempty"`
-	Project        string   `json:"project,omitempty"`
-	Session        string   `json:"session,omitempty"`
-	Spent          string   `json:"spent,omitempty"`
-	Other          string   `json:"other,omitempty"`
-	OtherUsed      float64  `json:"other_used,omitempty"`
-	Payments       []string `json:"payments"`
-	Skipped        []string `json:"skipped,omitempty"`
+	Account        string              `json:"account"`
+	Name           string              `json:"name"`
+	ProjectAccount string              `json:"project_account,omitempty"`
+	Project        string              `json:"project,omitempty"`
+	Session        string              `json:"session,omitempty"`
+	Spent          string              `json:"spent,omitempty"`
+	Other          string              `json:"other,omitempty"`
+	OtherUsed      float64             `json:"other_used,omitempty"`
+	Payments       []string            `json:"payments"`
+	Skipped        []string            `json:"skipped,omitempty"`
+	BudgetLeft     map[string]*float64 `json:"assumed_budget_left,omitempty"`
 }
 
 // A POST previews a draft without writing it. A launcher only uses GET.
 func (s *Server) apiAuto(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	d := s.keys.Data()
+	var out AutoInfo
 	if r.Method == http.MethodPost {
-		var edit ruleEdit
+		var edit RoutingPreview
 		if err := readJSON(r, &edit); err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
@@ -71,9 +95,13 @@ func (s *Server) apiAuto(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
+		if err := edit.validateBalances(&d); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		out.BudgetLeft = edit.BudgetLeft
 		d.Policy = policy
 	}
-	var out AutoInfo
 	out.Project = store.ProjectName(q.Get("cwd"))
 	spec := proxy.Session{Project: out.Project, Tool: q.Get("tool"), Account: q.Get("sub"), Model: q.Get("model"), Fast: q.Get("fast") == "1"}
 	if spec.Account != "" {
@@ -92,6 +120,7 @@ func (s *Server) apiAuto(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	spec.AssumeExhausted = r.Method == http.MethodPost && q.Get("exhausted") == "1"
+	spec.AssumeBudgetLeft = out.BudgetLeft
 	spec.App = spec.Tool == keystore.ToolClaude && q.Get("once") != "1"
 	if run, ok := s.plans.Run(q.Get("run")); ok && run.Sub == spec.Account {
 		out.Session, spec.Model, spec.Fast = run.Session, run.Model, run.Fast
@@ -139,7 +168,7 @@ type forecastCache struct {
 	rates map[string]float64
 }
 
-func (s *Server) runways(ctx context.Context, d *keystore.Data, model string, now time.Time) map[string]*float64 {
+func (s *Server) runways(ctx context.Context, d *keystore.Data, q proxy.Session, now time.Time) map[string]*float64 {
 	f := &s.forecasts
 	f.Lock()
 	defer f.Unlock()
@@ -169,17 +198,12 @@ func (s *Server) runways(ctx context.Context, d *keystore.Data, model string, no
 		}
 	}
 	for _, b := range budgets {
-		if b.RemainingUSD == nil {
-			continue
+		if left := b.WithBalance(q.AssumeBudgetLeft[b.ID]).SpendableUSD(); left != nil {
+			put("budget:"+b.ID, *left, f.rates["budget:"+b.ID])
 		}
-		left := *b.RemainingUSD
-		if b.Credit != nil {
-			left -= b.Credit.ReserveUSD
-		}
-		put("budget:"+b.ID, left, f.rates["budget:"+b.ID])
 	}
 	for _, w := range windows {
-		if w.active && w.Applies(model) {
+		if w.active && w.Applies(q.Model) {
 			id := "sub:" + w.sub.ID
 			put(id, 100-w.Percent(now), f.rates[id+":"+w.ID])
 		}

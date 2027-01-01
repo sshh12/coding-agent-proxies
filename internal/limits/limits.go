@@ -79,6 +79,49 @@ func (s Status) Problem(provider keystore.Provider, app bool) string {
 	return s.title() + " is used up"
 }
 
+// SpendableUSD excludes the reserve on a monthly credit. Unlimited budgets
+// have no numeric balance for routing comparisons or runway estimates.
+func (s Status) SpendableUSD() *float64 {
+	if s.RemainingUSD == nil || s.Credit == nil {
+		return s.RemainingUSD
+	}
+	left := max(0, *s.RemainingUSD-s.Credit.ReserveUSD)
+	return &left
+}
+
+// WithBalance returns a preview copy. A different balance can clear an
+// exhausted budget, but cannot renew an expired or unconfirmed credit.
+func (s Status) WithBalance(left *float64) Status {
+	if left == nil || s.LimitUSD == nil {
+		return s
+	}
+	s.RemainingUSD = left
+	s.SpentUSD = *s.LimitUSD - *left
+	if s.Why == usedUp {
+		s.Why = ""
+	}
+	s.updateUsage()
+	return s
+}
+
+func (s *Status) updateUsage() {
+	if s.LimitUSD != nil {
+		most := *s.LimitUSD
+		s.Fraction = 1
+		if most > 0 {
+			s.Fraction = s.SpentUSD / most
+		}
+		s.Warning = s.Fraction >= 0.8
+		if s.Credit != nil {
+			most -= s.Credit.ReserveUSD
+		}
+		if s.Why == "" && s.SpentUSD >= most {
+			s.Why = usedUp
+		}
+	}
+	s.Blocked = s.Why != ""
+}
+
 // Refusal explains why nothing can pay for a request, to whoever made it.
 func Refusal(spent []Status, provider keystore.Provider, app bool) string {
 	var parts, others []string
@@ -234,34 +277,25 @@ func (t *Tracker) budgets(d keystore.Data, now time.Time) []Status {
 				s.Keys = append(s.Keys, k.ID)
 			}
 		}
-		most := 0.0 // of the amount
+		var amount float64
 		if b.MonthlyUSD != nil {
-			v := *b.MonthlyUSD
-			rem := max(0, v-s.SpentUSD)
-			s.LimitUSD, s.RemainingUSD = &v, &rem
-			s.Fraction, most = 1, v
-			if v > 0 {
-				s.Fraction = s.SpentUSD / v
-			}
-			s.Warning = s.Fraction >= 0.8
+			amount = *b.MonthlyUSD
+			rem := max(0, amount-s.SpentUSD)
+			s.LimitUSD, s.RemainingUSD = &amount, &rem
 		}
 		if c := b.Credit; c != nil {
 			s.Kind = "credit"
 			s.Month = p.from.In(t.cal.Loc).Format("Jan 2") + " – " + p.to.In(t.cal.Loc).Format("Jan 2")
-			s.Credit = &Credit{Expires: p.to, Account: c.Account, AccountName: c.Account, ReserveUSD: most * reserve}
+			s.Credit = &Credit{Expires: p.to, Account: c.Account, AccountName: c.Account, ReserveUSD: amount * reserve}
 			if c.LeftUSD != nil {
 				s.Credit.LeftUSD, s.Credit.LeftAt = c.LeftUSD, &c.LeftAt
 			}
 			if sub := d.Sub(c.Account); sub != nil {
 				s.Credit.AccountName = sub.Name
 			}
-			most -= s.Credit.ReserveUSD
 			s.Why = t.renewal(c, p, s.Credit.AccountName, now)
 		}
-		if s.Why == "" && s.LimitUSD != nil && s.SpentUSD >= most {
-			s.Why = usedUp
-		}
-		s.Blocked = s.Why != ""
+		s.updateUsage()
 		out = append(out, s)
 	}
 	return out

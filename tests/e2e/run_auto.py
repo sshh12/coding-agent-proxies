@@ -291,6 +291,35 @@ def test_codex_thread(w):
     check(codex_thread(out) == thread, "it started a new thread")
 
 
+def test_routing_budget_preview(w):
+    """Draft, simulate limits, then save a project reserve entirely through apx."""
+    w.apx("limit", "set", "2000")
+    before = json.loads(w.apx("limit", "--json"))
+    check(before[0]["id"] == "main" and before[0]["remaining_usd"] == 2000, before)
+    original = w.dir / "before.txt"
+    draft = w.dir / "draft.txt"
+    rules = w.apx("routing", "show")
+    original.write_text(rules, encoding="utf-8-sig")
+    reserve = """  api_budget unless project = "Side project"
+  api_budget if budget = main and usd_left >= 1000
+  api_budget unless budget = main"""
+    draft.write_text(rules.replace("  api_budget\n", reserve + "\n"), encoding="utf-8")
+    w.apx("routing", "check", draft)
+    for tool in ("claude", "codex"):
+        for project, left, allowed in (("Side project", 999.99, False), ("Side project", 1000, True),
+                                       ("Side project", 1000.01, True), ("Other", 999.99, True)):
+            result = json.loads(w.apx("routing", "preview", tool, "--project-name", project, "--rules", draft,
+                                      "--exhausted", "--budget-left", f"main={left}", "--json"))
+            check(result["project"] == project and result["assumed_budget_left"] == {"main": left}, result)
+            check(("Main API budget" in (result["payments"] or [])) == allowed, result)
+    check(w.apx("routing", "show") == rules and json.loads(w.apx("limit", "--json")) == before, "preview saved changes")
+    w.apx("routing", "apply", draft, "--if-current", original)
+    stale = w.run("apx", "routing", "apply", original, "--if-current", original)
+    check("rules changed" in stale and reserve in w.apx("routing", "show"), stale)
+    out = w.apx("routing", "preview", "claude", "--project-name", "Side project", "--exhausted", "--budget-left", "Main=10")
+    check("Main API budget excluded by live rules" in out and not w.p.take(), out)
+
+
 TESTS = [v for k, v in list(globals().items()) if k.startswith("test_")]
 
 

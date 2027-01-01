@@ -119,7 +119,8 @@ func (p projectRoots) projectDir(cwd string) string {
 // LastAccount is called at launch only. Include successful auto sessions
 // billed to API keys and sessions from the CLI logs with a known directory.
 func (d *DB) LastAccount(ctx context.Context, provider, cwd string) (string, error) {
-	if cwd == "" {
+	// A bare dashboard label can name multiple checkouts.
+	if !filepath.IsAbs(cwd) {
 		return "", nil
 	}
 	p, err := d.projectRoots(ctx)
