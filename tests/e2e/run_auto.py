@@ -296,14 +296,16 @@ def test_routing_budget_preview(w):
     w.apx("limit", "set", "2000")
     before = json.loads(w.apx("limit", "--json"))
     check(before[0]["id"] == "main" and before[0]["remaining_usd"] == 2000, before)
-    original = w.dir / "before.txt"
-    draft = w.dir / "draft.txt"
+    original = w.dir / "before.star"
+    draft = w.dir / "draft.star"
     rules = w.apx("routing", "show")
     original.write_text(rules, encoding="utf-8-sig")
-    reserve = """  api_budget unless project = "Side project"
-  api_budget if budget = main and usd_left >= 1000
-  api_budget unless budget = main"""
-    draft.write_text(rules.replace("  api_budget\n", reserve + "\n"), encoding="utf-8")
+    reserve = """    budgets = ctx.api_budgets
+    if ctx.project == "Side project":
+        budgets = [b for b in budgets if b.id != SHARED or b.usd_left >= 1000]
+    api = ctx.api_credits + budgets"""
+    policy = 'SHARED = budget_id("Main")\n\n' + rules.replace("    api = ctx.api_credits + ctx.api_budgets", reserve)
+    draft.write_text(policy, encoding="utf-8")
     w.apx("routing", "check", draft)
     for tool in ("claude", "codex"):
         for project, left, allowed in (("Side project", 999.99, False), ("Side project", 1000, True),
@@ -316,7 +318,8 @@ def test_routing_budget_preview(w):
     w.apx("routing", "apply", draft, "--if-current", original)
     stale = w.run("apx", "routing", "apply", original, "--if-current", original)
     check("rules changed" in stale and reserve in w.apx("routing", "show"), stale)
-    out = w.apx("routing", "preview", "claude", "--project-name", "Side project", "--exhausted", "--budget-left", "Main=10")
+    out = w.apx("routing", "explain", "claude", "--project-name", "Side project", "--exhausted", "--budget-left", "Main=10")
+    check('if ctx.project == "Side project"' in out and "[True]" in out and "[False]" in out, out)
     check("Main API budget excluded by live rules" in out and not w.p.take(), out)
 
 

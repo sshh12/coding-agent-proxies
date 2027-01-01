@@ -95,10 +95,18 @@ func (p *Proxy) serveAuto(w http.ResponseWriter, r *http.Request, rt Route, l *L
 	_ = json.Unmarshal(body, &q)
 	// Only a recognized Claude SDK user agent can claim a monthly credit.
 	a := &autoCall{
-		p: p, sub: *sub, prov: prov, model: q.Model, project: store.ProjectName(rec.Cwd), body: body, rec: rec, rest: rt.Rest, ask: l.Ask,
+		p: p, sub: *sub, prov: prov, model: q.Model, project: store.ProjectName(rec.Cwd), body: body, rec: rec, rest: rt.Rest, ask: l.Ask, mode: l.Mode,
 		fast:   prov == keystore.Anthropic && q.Speed == "fast",
 		app:    prov == keystore.Anthropic && (appSession(r) || !claudeUA.MatchString(r.UserAgent())),
 		failed: map[string]string{},
+	}
+	// Derive grant eligibility from the actual request, never the policy mode.
+	if prov == keystore.Anthropic {
+		if a.app {
+			a.mode = "interactive"
+		} else if a.mode != "print" {
+			a.mode = "sdk"
+		}
 	}
 	own.transport = a
 	p.forward(w, r, rec, start, own)
@@ -144,6 +152,7 @@ type autoCall struct {
 	sent    []byte // what was sent last: body, or a copy without parts the receiver refuses
 	rest    string
 	rec     *store.Record
+	mode    string
 	ask     bool // the launcher can offer a switch after the CLI exits
 
 	app    bool              // see appSession
@@ -155,7 +164,7 @@ type autoCall struct {
 }
 
 func (a *autoCall) session() Session {
-	return Session{Tool: a.sub.Tool, Account: a.sub.ID, Project: a.project, Model: a.model, App: a.app, Fast: a.fast, LoginFailed: a.loginFailed, DeferOverage: a.retryAfter > 0}
+	return Session{Tool: a.sub.Tool, Account: a.sub.ID, Project: a.project, Model: a.model, Mode: a.mode, App: a.app, Fast: a.fast, LoginFailed: a.loginFailed, DeferOverage: a.retryAfter > 0}
 }
 
 // budgetName is the budget that the key in use draws on.
@@ -190,6 +199,11 @@ func (a *autoCall) RoundTrip(req *http.Request) (*http.Response, error) {
 		d := a.p.Keys.Data()
 		q := a.session()
 		route := a.p.Select(req.Context(), &d, q, a.failed)
+		if route.PolicyError != nil {
+			drop()
+			a.unpaid(route.Why)
+			return a.message(req, http.StatusBadRequest, "invalid_request_error", route.Why), nil
+		}
 		if len(route.Payments) == 0 {
 			if a.retryAfter > 0 && explain == nil {
 				drop()
@@ -512,7 +526,7 @@ func (a *autoCall) judge(ctx context.Context, step paymentStep, f *failure, read
 	}
 	switch {
 	case f.code == "credits_required" && forThisModelRe.MatchString(f.msg):
-		label := title(plan.Family(a.model)) + " isn't in this plan"
+		label := title(plan.Family(a.model)) + " isn't in this subscription"
 		if f.allowance {
 			label = title(plan.Family(a.model)) + " allowance"
 		}
@@ -557,7 +571,7 @@ func (a *autoCall) judgeChatGPT(ctx context.Context, f *failure, reading plan.Re
 		plans.Hurry(id)
 		return useNext, ""
 	case noModelRe.MatchString(f.msg):
-		plans.NotIncluded(id, a.model, "Model isn't in this plan", start)
+		plans.NotIncluded(id, a.model, "Model isn't in this subscription", start)
 		return useNext, ""
 	case f.status == http.StatusTooManyRequests || f.is("turn_rate_limit_exceeded", "rate_limit_exceeded", "model_at_capacity") || f.inStream && capacityRe.MatchString(f.msg):
 		return a.throttled(ctx, f)

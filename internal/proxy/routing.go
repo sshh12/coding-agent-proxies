@@ -16,20 +16,22 @@ import (
 // Selection is the same decision for a launcher preview and a real request.
 // Keys and login directories stay inside the proxy.
 type Selection struct {
-	Sub, Other *keystore.Subscription
-	OtherUsed  float64
-	Spent, Why string
-	Payments   []Payment
-	Skipped    []string
+	Sub, Other  *keystore.Subscription
+	OtherUsed   float64
+	Spent, Why  string
+	Trace       []string
+	PolicyError error
+	Payments    []Payment
+	Skipped     []string
 }
 
 // paymentStep is one way to pay for a request.
 type paymentStep int
 
 const (
-	stepPlan    paymentStep = iota // the session's own login, on included usage
-	stepKey                        // apx's API key
-	stepCredits                    // the session's own login, on paid usage credits
+	stepSubscription paymentStep = iota // the session's own login, on included usage
+	stepKey                             // apx's API key
+	stepCredits                         // the session's own login, on paid usage credits
 )
 
 type Payment struct {
@@ -39,10 +41,11 @@ type Payment struct {
 }
 
 type Session struct {
-	Tool, Account, ProjectAccount, Project, Model string
-	App, Fast, LoginFailed, DeferOverage          bool
-	AssumeExhausted                               bool                // preview only, after the start decision
-	AssumeBudgetLeft                              map[string]*float64 // preview only, by budget ID
+	Tool, Account, SubscriptionLastHere, Project, Model string
+	App, Fast, LoginFailed, DeferOverage                bool
+	Mode                                                string
+	AssumeExhausted                                     bool                // preview only, after the start decision
+	AssumeBudgetLeft                                    map[string]*float64 // preview only, by budget ID
 }
 
 func (q Session) freeReview() bool {
@@ -59,141 +62,157 @@ func signedIn(s keystore.Subscription, now time.Time) bool {
 func number(v float64) *float64 { return &v }
 
 // Select keeps the user's login fixed once provided. Only the start and
-// handoff sections see more than one login. The latter can only make an offer.
+// offer_on_exit functions see more than one login. The latter can only make an offer.
 func (p *Proxy) Select(ctx context.Context, d *keystore.Data, q Session, failed map[string]string) Selection {
 	now := time.Now()
 	view := p.Plans.View()
 	var out Selection
-	var runway map[string]*float64
-	if d.Policy.NeedsForecast() && p.Runways != nil {
-		runway = p.Runways(ctx, d, q, now)
+	if q.Mode == "" {
+		q.Mode = "interactive"
+	}
+	var forecasts map[string]routing.Forecast
+	request := routing.Request{Tool: q.Tool, Provider: string(keystore.ProviderOf(q.Tool)), Project: q.Project, Model: q.Model, Mode: q.Mode, Fast: q.Fast}
+	if p.Forecasts != nil {
+		request.Forecast = func(id string) routing.Forecast {
+			if forecasts == nil {
+				forecasts = p.Forecasts(ctx, d, q, now)
+			}
+			return forecasts[id]
+		}
+	}
+	ev := d.Policy.Begin(request)
+	fail := func(err error) Selection {
+		return Selection{Why: "Routing policy: " + err.Error(), PolicyError: err, Trace: ev.Trace}
 	}
 	var funding fundingOptions
 	if !q.freeReview() {
-		funding = p.funding(d, q, failed, runway, now)
+		funding = p.funding(d, q, failed, now)
 	}
 	out.Why = funding.why
-	var logins []routing.Candidate
-	var own routing.Candidate
-	var others []routing.Candidate
+	var subscriptions []routing.Subscription
+	spent := map[string]*plan.Spent{}
 	for _, sub := range d.Subs(q.Tool) {
-		a := view.Accounts[sub.ID]
 		if q.Account == "" && !signedIn(sub, now) {
 			continue
 		}
+		a := view.Accounts[sub.ID]
 		u := a.Usage(q.Model, now)
 		if q.freeReview() {
-			// ChatGPT reviews do not consume any plan window or paid credits.
 			u = plan.Usage{Remaining: number(100)}
 		}
-		c := routing.Candidate{
-			Source: routing.Login, ID: sub.ID, Account: sub.ID, Tool: q.Tool, Model: q.Model, LastHere: q.ProjectAccount == sub.ID, Project: q.Project,
-			Unknown:   u.Spent == nil && u.Remaining == nil,
-			NearLimit: u.NearLimit, Eligible: map[string]bool{
+		if u.Spent != nil {
+			spent[sub.ID] = u.Spent
+			u.Remaining = number(0)
+		}
+		subscriptions = append(subscriptions, routing.Subscription{
+			ID: sub.ID, Name: sub.Name, Remaining: u.Remaining, Exhausted: u.Spent != nil,
+			Unknown: u.Remaining == nil, NearLimit: u.NearLimit,
+			Eligible: map[string]bool{
 				routing.Included: !q.Fast && u.Spent == nil && u.Remaining != nil,
 				routing.Credit:   funding.ready[routing.Credit], routing.Budget: funding.ready[routing.Budget],
 				routing.Extra: (u.Spent != nil || q.Fast) && a.Paid.Enabled && a.Paid.CanPay,
 			},
-			Remaining: u.Remaining, Runway: runway["sub:"+sub.ID],
+		})
+	}
+	id := q.Account
+	if id == "" {
+		var err error
+		id, err = ev.Start(subscriptions, q.SubscriptionLastHere)
+		if err != nil {
+			return fail(err)
 		}
-		if u.Spent != nil {
-			c.Remaining, c.Runway = number(0), number(0)
-		}
-		logins = append(logins, c)
-		if sub.ID == q.Account {
-			own = c
+		if id == "" {
+			return Selection{Why: "No subscription selected by start. Check your sign-ins or use --account.", Trace: ev.Trace}
 		}
 	}
-	if q.Account == "" {
-		ranked := d.Policy.Order(routing.Start, logins)
-		if len(ranked) == 0 {
-			return Selection{Why: "No login matched the start rules. Check your sign-ins or use --account."}
+	var own routing.Subscription
+	var others []routing.Subscription
+	for _, s := range subscriptions {
+		if s.ID == id {
+			own = s
+		} else if !q.freeReview() && s.Eligible[routing.Included] {
+			others = append(others, s)
 		}
-		own = ranked[0]
 	}
-	sub := d.Sub(own.Account)
+	sub := d.Sub(own.ID)
 	if sub == nil {
 		return Selection{Why: "No such account for " + q.Tool}
 	}
 	out.Sub = sub
 	if q.AssumeExhausted && !q.freeReview() {
-		paid := view.Accounts[sub.ID].Paid
-		own.Exhausted, own.Unknown = true, false
-		own.NearLimit = paid.CanPay
-		own.Remaining, own.Runway = number(0), number(0)
+		paid := view.Accounts[id].Paid
+		own.Exhausted, own.Unknown, own.NearLimit = true, false, paid.CanPay
+		own.Remaining = number(0)
 		own.Eligible[routing.Included], own.Eligible[routing.Extra] = false, paid.Enabled && paid.CanPay
 		out.Spent = "Simulating the end of included usage on " + sub.Name
-	} else if sp := view.Accounts[sub.ID].Usage(q.Model, now).Spent; sp != nil && !q.freeReview() {
-		own.Exhausted = true
+	} else if sp := spent[id]; sp != nil {
 		out.Spent = fmt.Sprintf("%s's %s is used up until %s", sub.Name, sp.Window, plan.When(sp.Until, now))
 	}
-	own.PlanRemaining, own.PlanRunway = own.Remaining, own.Runway
-	if !q.Fast && !q.freeReview() {
-		for _, c := range logins {
-			if c.ID != sub.ID && c.Eligible[routing.Included] {
-				c.Exhausted = own.Exhausted
-				c.PlanRemaining, c.PlanRunway = own.Remaining, own.Runway
-				others = append(others, c)
-			}
-		}
-		for _, c := range d.Policy.Order(routing.Handoff, others) {
-			other := d.Sub(c.ID)
-			if q.Account != "" && !signedIn(*other, now) {
-				continue
-			}
-			out.Other = other
-			out.OtherUsed = 100 - *c.Remaining
-			own.Handoff = true
-			break
-		}
-	}
-
-	var choices []routing.Candidate
-	if q.DeferOverage {
+	if q.DeferOverage || q.LoginFailed {
 		own.Eligible[routing.Extra] = false
 	}
 	if q.LoginFailed {
-		// Both sources share the rejected credential. Tests on API rules
-		// must see the same eligibility as the next attempt.
-		own.Eligible[routing.Included], own.Eligible[routing.Extra] = false, false
-	} else if !own.Exhausted && !q.Fast {
-		own.Source = routing.Included
-		choices = append(choices, own)
+		own.Eligible[routing.Included] = false
+	}
+	var offer *routing.Subscription
+	// Only check a second credential on disk if the script actually offers it.
+	// Retry without stale logins, never substituting one into a live request.
+	if !q.Fast && !q.freeReview() {
+		for {
+			selected, err := ev.OfferOnExit(own, others)
+			if err != nil {
+				return fail(err)
+			}
+			if selected == "" {
+				break
+			}
+			i := slices.IndexFunc(others, func(s routing.Subscription) bool { return s.ID == selected })
+			other := d.Sub(selected)
+			if q.Account != "" && !signedIn(*other, now) {
+				others = slices.Delete(others, i, i+1)
+				continue
+			}
+			offer = &others[i]
+			out.Other, out.OtherUsed = other, 100-*offer.Remaining
+			break
+		}
+	}
+	var choices []routing.Payment
+	if !q.LoginFailed && !own.Exhausted && !q.Fast {
+		// Unknown readings can still be tried on the session's own login.
+		choices = append(choices, routing.Payment{Source: routing.Included})
 	} else if own.Eligible[routing.Extra] {
-		// Included and extra use the same credential. We can't force the
-		// provider to spend extra while included usage is still available.
-		own.Source = routing.Extra
-		choices = append(choices, own)
+		choices = append(choices, routing.Payment{Source: routing.Extra})
 	}
-	for _, c := range funding.candidates {
-		c.Account, c.Model, c.Project = own.Account, own.Model, own.Project
-		c.Eligible, c.Exhausted, c.Handoff = own.Eligible, own.Exhausted, own.Handoff
-		c.PlanRemaining, c.PlanRunway = own.Remaining, own.Runway
-		choices = append(choices, c)
+	choices = append(choices, funding.candidates...)
+	order, err := ev.Live(own, offer, choices)
+	if err != nil {
+		return fail(err)
 	}
-	ordered := d.Policy.Order(routing.Live, choices)
-	for _, candidate := range choices {
-		if !slices.ContainsFunc(ordered, func(c routing.Candidate) bool { return candidate.ID == c.ID && candidate.Source == c.Source }) {
-			label := candidate.Source
-			if candidate.Source == routing.Budget || candidate.Source == routing.Credit {
-				label = funding.labels[candidate.ID]
+	out.Trace = ev.Trace
+	for i, c := range choices {
+		if !slices.Contains(order, i) {
+			label := c.Source
+			if c.Key != "" {
+				label = funding.labels[c.Key]
 			}
 			out.Skipped = append(out.Skipped, label+" excluded by live rules")
 		}
 	}
-	for _, c := range ordered {
+	for _, i := range order {
+		c := choices[i]
 		switch c.Source {
 		case routing.Included:
-			out.Payments = append(out.Payments, Payment{Step: stepPlan, Label: "included usage"})
+			out.Payments = append(out.Payments, Payment{Step: stepSubscription, Label: "included usage"})
 		case routing.Extra:
 			out.Payments = append(out.Payments, Payment{Step: stepCredits, Label: "paid usage credits"})
 		default:
-			out.Payments = append(out.Payments, Payment{Step: stepKey, Key: d.Key(c.ID), Label: funding.labels[c.ID]})
+			out.Payments = append(out.Payments, Payment{Step: stepKey, Key: d.Key(c.Key), Label: funding.labels[c.Key]})
 		}
 	}
 	if len(out.Payments) == 0 {
 		if out.Why == "" {
-			out.Why = "no payment source matches the live rules"
+			out.Why = "no payment source selected by live"
 		}
 		if q.Fast {
 			out.Why = "fast mode requires API funding or enabled usage credits, " + out.Why
@@ -203,7 +222,7 @@ func (p *Proxy) Select(ctx context.Context, d *keystore.Data, q Session, failed 
 }
 
 type fundingOptions struct {
-	candidates []routing.Candidate
+	candidates []routing.Payment
 	ready      map[string]bool
 	labels     map[string]string
 	why        string
@@ -211,8 +230,8 @@ type fundingOptions struct {
 
 // funding applies provider, key and budget constraints before any rules run.
 // The eligibility checks and the actual fallback list use this same set.
-func (p *Proxy) funding(d *keystore.Data, q Session, failed map[string]string, runway map[string]*float64, now time.Time) fundingOptions {
-	var funding []routing.Candidate
+func (p *Proxy) funding(d *keystore.Data, q Session, failed map[string]string, now time.Time) fundingOptions {
+	var funding []routing.Payment
 	ready := map[string]bool{}
 	var reasons []string
 	keys := d.KeysFor(keystore.ProviderOf(q.Tool))
@@ -223,8 +242,7 @@ func (p *Proxy) funding(d *keystore.Data, q Session, failed map[string]string, r
 		if why == "" {
 			why = p.Plans.KeyProblem(fp)
 		}
-		c := routing.Candidate{Source: routing.Budget, ID: key.ID, Tool: q.Tool, Budget: key.Budget,
-			Runway: runway["budget:"+key.Budget]}
+		c := routing.Payment{Source: routing.Budget, Key: key.ID, Budget: key.Budget}
 		labels[key.ID] = key.Name()
 		if why == "" && p.Limiter != nil {
 			st := p.Limiter.Status(fp, now).WithBalance(q.AssumeBudgetLeft[key.Budget])

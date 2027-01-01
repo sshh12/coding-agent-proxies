@@ -65,17 +65,19 @@
 
     <div class="card rules">
       <div class="card-head">
-        <h2>Routing rules</h2>
-        <span class="muted">Claude Code &amp; Codex</span>
-        <button id="rules-edit" class="btn" disabled>Edit rules</button>
+        <h2>Routing policy</h2>
+        <span class="muted">routing.star &middot; Starlark</span>
+        <button id="rules-edit" class="btn" disabled>Edit policy</button>
       </div>
-      <p class="sub muted">Each login or payment source takes its first matching rule. Earlier lines take priority. Use <code>--account</code> to override the starting login for one session.</p>
+      <p class="sub muted">Choose the starting subscription, what pays for each request and when to offer another subscription on exit. Use <code>--account</code> to override the starting subscription.</p>
       <div class="rules-grid">
         <div>
-          <pre id="rules-code" tabindex="0" aria-label="Saved routing rules">Loading rules...</pre>
-          <textarea id="rules-input" aria-label="Routing rules" spellcheck="false" autocomplete="off" wrap="off" hidden></textarea>
+          <div class="rule-editor">
+            <pre id="rules-code" tabindex="0" aria-label="Saved Starlark policy">Loading policy...</pre>
+            <textarea id="rules-input" aria-label="Starlark routing policy" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off" hidden></textarea>
+          </div>
           <div class="actions" id="rules-actions" hidden>
-            <button id="rules-save" class="btn primary">Save rules</button>
+            <button id="rules-save" class="btn primary">Save policy</button>
             <button id="rules-cancel" class="btn">Cancel</button>
             <span class="muted">Saves apply to the next request.</span>
           </div>
@@ -83,39 +85,35 @@
         </div>
         <div class="rules-guide">
           <dl>
-            <dt>Start</dt><dd>Pick a login for this tool. <code>by project</code> prefers the last login used here. <code>project = "app"</code> matches the project name in Usage. <code>remaining</code> ranks by the tightest applicable limit.</dd>
-            <dt>Live</dt><dd>Pick what pays for each request. The login stays fixed. <code>eligible(api_credit)</code> checks this tool, request type, key health and budget.</dd>
-            <dt>Handoff</dt><dd>Find another login with room. Interactive sessions ask before moving on exit. Use <code>off</code> to skip this check, which can allow paid usage credits.</dd>
+            <dt><code>start(ctx)</code></dt><dd>Return a subscription from <code>ctx.subscriptions</code> or <code>None</code> to stop. <code>ctx.subscription_last_here</code> is the last one used in this checkout.</dd>
+            <dt><code>live(ctx)</code></dt><dd>Return a list of payment sources in order. The proxy keeps <code>ctx.subscription</code> fixed and skips unavailable keys. An empty list stops the request.</dd>
+            <dt><code>offer_on_exit(ctx)</code></dt><dd>Offer a subscription from <code>ctx.alternative_subscriptions</code> or return <code>None</code>. The proxy checks this before <code>live</code>, which sees the offer as <code>ctx.exit_subscription</code>. Switching requires confirmation on interactive exit.</dd>
           </dl>
           <details>
-            <summary>Syntax and examples</summary>
-            <p>Rank high to low with <code>by</code>. Use <code>if</code> with <code>and</code> and <code>not</code> to combine tests. <code>unless</code> takes one test. Start comments with <code>#</code>.</p>
-            <p><code>login if project = "client app" and account = work</code><br>
-              <code>api_budget if project = "client app" and budget = team</code><br>
-              <code>api_budget if plan_remaining &lt;= 5%</code><br>
-              <code>api_credit if tool = claude</code><br>
-              <code>api_budget by usd_left if runway &gt; 2h</code><br>
-              <code>included if remaining &gt;= 5%</code><br>
-              <code>usage_credits if tool = claude and not handoff</code></p>
-            <p>The starter rules list <code>included</code> twice so a plan near its limit can still pay if the API cannot. Each source is considered once per evaluation. <code>account</code>, <code>key</code> and <code>budget</code> match IDs. <code>model</code> matches the model name exactly.</p>
-            <p>Use <code>eligible(...)</code> with any live source. Monthly API credit covers Claude print and SDK requests only. Usage credits are paid extras on the signed-in plan.</p>
-            <p><code>near_limit</code> flags possible overage from 98% of a five-hour limit or 99% of a longer one. <code>runway</code> estimates time left at the recent pace. Missing estimates fail comparisons. Use <code>plan_remaining</code> and <code>plan_runway</code> to check the active login while evaluating a budget or handoff.</p>
-            <p>Inspect a project from its folder with <code>apx routing preview claude</code>.</p>
+            <summary>Fields and examples</summary>
+            <p>Use <code>ctx.project</code> for the name shown in Usage. You can also check <code>ctx.tool</code>, <code>ctx.provider</code>, <code>ctx.mode</code>, <code>ctx.model</code> and <code>ctx.fast</code>.</p>
+            <p><code>s.eligible("included")</code> checks a subscription for this request. Check <code>s.remaining</code> as a percentage or <code>s.runway_hours</code> for time left. Missing measurements are <code>None</code>. <code>s.active_sessions</code> counts sessions in the last 30 minutes.</p>
+            <p>Combine <code>ctx.included</code>, <code>ctx.api_credits</code>, <code>ctx.api_budgets</code> and <code>ctx.usage_credits</code>. Monthly credits cover eligible Claude print and SDK calls. Usage credits are paid extras.</p>
+            <p>To put funded API budgets first, return <code>ctx.api_budgets + ctx.included</code>. Filter budgets by <code>b.id</code>, <code>b.key_id</code> or <code>b.usd_left</code>. Use <code>budget_id("Work")</code> to look up an ID by display name. Run <code>apx limit</code> to list budgets.</p>
+            <p>Preview sends no model requests. Try <code>apx routing explain claude</code> in a project folder to include checkout history.</p>
           </details>
           <form id="rules-preview">
             <div class="actions">
               <select aria-label="Preview tool" name="tool">
                 <option value="claude">Claude interactive</option>
                 <option value="print">Claude print</option>
-                <option value="codex">Codex</option>
+                <option value="sdk">Claude SDK</option>
+                <option value="codex">Codex interactive</option>
+                <option value="exec">Codex exec</option>
               </select>
               <select name="sub" aria-label="Preview account"><option value="">Automatic login</option></select>
               <button class="btn" disabled>Preview</button>
+              <button class="btn" value="explain" disabled>Explain</button>
             </div>
             <input name="cwd" type="text" placeholder="Project name or folder (optional)" aria-label="Project folder" spellcheck="false">
             <input name="model" type="text" placeholder="Model (optional)" aria-label="Preview model" spellcheck="false">
             <div class="actions">
-              <label><input type="checkbox" name="exhausted" value="1"> Simulate plan limit</label>
+              <label><input type="checkbox" name="exhausted" value="1"> Simulate subscription limit</label>
               <label><input type="checkbox" name="fast" value="1"> Claude fast mode</label>
             </div>
             <div id="rules-decision" role="status"></div>

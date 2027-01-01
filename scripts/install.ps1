@@ -11,9 +11,10 @@
   - Finds the Claude and Codex logins in your home folder and adds new ones as accounts.
   - Adds <repo>\bin to the user PATH and restricts secrets\ to the current user.
   - Imports secrets\keys.env into secrets\keys.json if present.
+  - Pass -RoutingPolicy FILE to install a reviewed Starlark policy during an upgrade.
 #>
 [CmdletBinding()]
-param([switch]$NoRestart, [switch]$NoWidget)
+param([switch]$NoRestart, [switch]$NoWidget, [string]$RoutingPolicy)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -21,6 +22,21 @@ $bin = Join-Path $root 'bin'
 $go = (Get-Command go -ErrorAction SilentlyContinue).Source
 if (-not $go) { $go = Join-Path $env:LOCALAPPDATA 'Programs\Go\bin\go.exe' }
 if (-not (Test-Path $go)) { throw "Go not found. Install Go 1.27+ first." }
+
+if ($RoutingPolicy) {
+    if ($NoRestart) { throw "-RoutingPolicy requires a restart. Omit -NoRestart." }
+    if ($env:CAP_URL) { throw "Unset CAP_URL to install a local routing policy." }
+    $RoutingPolicy = (Resolve-Path -LiteralPath $RoutingPolicy).Path
+}
+$configRoot = if ($env:CAP_HOME) { $env:CAP_HOME } else { $root }
+$configFile = Join-Path $configRoot 'secrets\keys.json'
+if (Test-Path -LiteralPath $configFile -PathType Leaf) {
+    $schema = (Get-Content -LiteralPath $configFile -Raw -Encoding UTF8 | ConvertFrom-Json).version
+    if ($schema -eq 3 -and -not $RoutingPolicy) {
+        throw "Export your existing policy with apx routing show. Port it to Starlark and rerun with -RoutingPolicy FILE. To explicitly use the starter policy, pass -RoutingPolicy internal\routing\default.star."
+    }
+    if ($schema -notin 3, 4) { throw "Unsupported keys.json version $schema. Upgrade to version 3 first." }
+}
 
 Push-Location $root
 try {
@@ -39,6 +55,11 @@ try {
     & $go build -trimpath -ldflags "-s -w -X github.com/sshh12/coding-agent-proxies/internal/buildinfo.Version=$version" -o $tmp ./cmd/apx
     if ($LASTEXITCODE -ne 0) { throw "go build failed" }
 
+    if ($RoutingPolicy) {
+        & $tmp routing check $RoutingPolicy | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "Check the Starlark policy before installing." }
+    }
+
     $widget = Join-Path $bin 'AIUsageWidget.exe'
     $widgetNew = Join-Path $bin 'widget.new'
     if (-not $NoWidget) { & (Join-Path $root 'widget\build.ps1') -Out $widgetNew | Out-Null }
@@ -49,8 +70,18 @@ try {
     $programs = @('apx.exe', 'claude-auto.exe', 'codex-auto.exe')
     if (Test-Path -LiteralPath $previous -PathType Leaf) { $programs += 'cap.exe' }
     if (-not $NoRestart) {
-        if (Test-Path -LiteralPath $apx) { & $apx stop | Out-Host }
-        elseif (Test-Path -LiteralPath $previous) { & $previous stop | Out-Host }
+        $old = if (Test-Path -LiteralPath $apx) { $apx } elseif (Test-Path -LiteralPath $previous) { $previous }
+        if ($old) {
+            & $old stop | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "Could not stop the previous proxy." }
+        }
+        if ($RoutingPolicy) {
+            & $tmp routing apply $RoutingPolicy | Out-Host
+            if ($LASTEXITCODE -ne 0) {
+                if ($old) { & $old start | Out-Host }
+                throw "Could not apply the routing policy."
+            }
+        }
     }
 
     # Clean up binaries left aside by earlier installs (skips ones still running).

@@ -3,6 +3,7 @@ module github.com/sshh12/coding-agent-proxies
 go 1.27.4
 
 require (
+	go.starlark.net v0.0.0-20261221180255-43101ead1d42
 	golang.org/x/sys v0.49.0
 	modernc.org/sqlite v1.62.0
 )

@@ -116,31 +116,6 @@ type Data struct {
 	Policy        *routing.Policy `json:"-"`
 }
 
-// v1 is what a version 1 file had instead of budgets: named profiles that picked one key
-// per provider, folders mapped to them, and one limit across all keys.
-type v1 struct {
-	DefaultProfile string                       `json:"default_profile"`
-	Profiles       map[string]map[string]string `json:"profiles"` // name -> provider -> key id
-	Limits         struct {
-		MonthlyUSD *float64 `json:"monthly_usd"`
-	} `json:"limits"`
-}
-
-// upgrade turns the default profile's keys into the keys in use, on one budget with the
-// old limit. Every other key is kept but off, so nothing starts being billed by itself.
-func (d *Data) upgrade(old v1) {
-	d.Version = 2
-	d.Budgets = []Budget{{ID: "main", Name: "Main", MonthlyUSD: old.Limits.MonthlyUSD}}
-	used := map[string]bool{}
-	for _, id := range old.Profiles[old.DefaultProfile] {
-		used[id] = true
-	}
-	for i := range d.Keys {
-		d.Keys[i].Off = !used[d.Keys[i].ID]
-	}
-	sort.SliceStable(d.Keys, func(i, j int) bool { return !d.Keys[i].Off && d.Keys[j].Off })
-}
-
 // Tools a subscription can belong to.
 const (
 	ToolClaude = "claude"
@@ -309,16 +284,27 @@ func randToken(prefix string) string {
 }
 
 func newData() Data {
-	policy, err := routing.Parse(routing.Default)
-	if err != nil {
-		panic(err)
-	}
-	return Data{
-		Version: 3, Rules: routing.Default, Policy: policy,
+	d := Data{
+		Version: 4, Rules: routing.Default,
 		Budgets:    []Budget{{ID: "main", Name: "Main"}},
 		Clients:    []Client{{Name: "local", Token: randToken("cap_")}},
 		AdminToken: randToken("capadm_"),
 	}
+	policy, err := routing.Parse(d.Rules, d.RoutingBudgets())
+	if err != nil {
+		panic(err)
+	}
+	d.Policy = policy
+	return d
+}
+
+// RoutingBudgets exposes only budget IDs and display names to the interpreter.
+func (d *Data) RoutingBudgets() routing.BudgetNames {
+	names := make(routing.BudgetNames, len(d.Budgets))
+	for i, b := range d.Budgets {
+		names[i].ID, names[i].Name = b.ID, b.Name
+	}
+	return names
 }
 
 // normalize fills in missing structure; it reports whether anything was added.
@@ -354,7 +340,7 @@ func (d *Data) normalize() bool {
 
 // validate checks references and compiles the rules once before publishing them.
 func (d *Data) validate() error {
-	policy, err := routing.Parse(d.Rules)
+	policy, err := routing.Parse(d.Rules, d.RoutingBudgets())
 	if err != nil {
 		return fmt.Errorf("routing rules: %w", err)
 	}
@@ -444,11 +430,32 @@ func (d *Data) validate() error {
 	return nil
 }
 
+// The live path takes several snapshots per request. Copy mutable fields,
+// sharing the immutable script and compiled module without serializing them.
 func (d *Data) clone() Data {
-	b, _ := json.Marshal(d)
-	var c Data
-	_ = json.Unmarshal(b, &c)
-	c.Policy = d.Policy
+	c := *d
+	c.Keys = slices.Clone(d.Keys)
+	c.Retired = slices.Clone(d.Retired)
+	c.Clients = slices.Clone(d.Clients)
+	c.Subscriptions = slices.Clone(d.Subscriptions)
+	for i, s := range c.Subscriptions {
+		c.Subscriptions[i].Aliases = slices.Clone(s.Aliases)
+	}
+	c.Budgets = slices.Clone(d.Budgets)
+	for i, b := range c.Budgets {
+		if b.MonthlyUSD != nil {
+			v := *b.MonthlyUSD
+			c.Budgets[i].MonthlyUSD = &v
+		}
+		if b.Credit != nil {
+			credit := *b.Credit
+			if credit.LeftUSD != nil {
+				v := *credit.LeftUSD
+				credit.LeftUSD = &v
+			}
+			c.Budgets[i].Credit = &credit
+		}
+	}
 	return c
 }
 
@@ -621,72 +628,78 @@ func (s *Store) load() error {
 	if err != nil {
 		return err
 	}
-	// Read the former short name once, then save only the canonical aliases.
-	var file struct {
-		Data
-		Routing struct {
-			NoAPI   bool `json:"no_api_credits"`
-			NoExtra bool `json:"no_usage_credits"`
-		} `json:"routing"`
-		Subscriptions []struct {
-			Subscription
-			Short string `json:"short"`
-		} `json:"subscriptions"`
-	}
-	if err := json.Unmarshal(b, &file); err != nil {
+	var d Data
+	if err := json.Unmarshal(b, &d); err != nil {
 		return fmt.Errorf("parse %s: %w", s.path, err)
 	}
-	d := file.Data
-	migrated := false
-	for _, row := range file.Subscriptions {
-		sub := row.Subscription
-		if name := strings.TrimSpace(row.Short); name != "" {
-			if !strings.EqualFold(name, sub.ID) && !sub.HasAlias(name) {
-				sub.Aliases = append(sub.Aliases, name)
-			}
-			migrated = true
-		}
-		d.Subscriptions = append(d.Subscriptions, sub)
+	if d.Version == 3 {
+		return fmt.Errorf("configuration version %d requires a Starlark policy. Export with apx routing show, then apply the port with apx routing apply FILE while stopped", d.Version)
 	}
-	var old v1
-	upgraded := d.Version < 2 && json.Unmarshal(b, &old) == nil && old.Profiles != nil
-	if upgraded {
-		d.upgrade(old)
-	}
-	if d.Version >= 2 && len(d.Budgets) == 0 { // else a typo would remove every limit
-		return fmt.Errorf("%s: \"budgets\" is missing", s.path)
-	}
-	// Never enable a form of spending the user had disabled before rules.
-	if d.Version < 3 {
-		if d.Rules == "" {
-			d.Rules = routing.Default
-			if file.Routing.NoAPI || file.Routing.NoExtra {
-				lines := strings.Split(d.Rules, "\n")
-				lines = slices.DeleteFunc(lines, func(line string) bool {
-					source, _, _ := strings.Cut(strings.TrimSpace(line), " ")
-					return file.Routing.NoAPI && (source == routing.Credit || source == routing.Budget) || file.Routing.NoExtra && source == routing.Extra
-				})
-				d.Rules = strings.Join(lines, "\n")
-			}
-		}
-		d.Version, migrated = 3, true
-	} else if d.Version != 3 {
+	if d.Version != 4 {
 		return fmt.Errorf("unsupported configuration version %d", d.Version)
 	}
-	changed := d.normalize() || upgraded || migrated
+	if len(d.Budgets) == 0 {
+		return fmt.Errorf("%s: missing budgets", s.path)
+	}
+	changed := d.normalize()
 	if err := d.validate(); err != nil {
 		return fmt.Errorf("%s: %w", s.path, err)
-	}
-	if upgraded { // the version before can't read the new file
-		if err := os.WriteFile(s.path+".v1", b, 0o600); err != nil {
-			return err
-		}
 	}
 	s.data, s.mtime, s.size = d, st.ModTime(), st.Size()
 	if changed {
 		return s.save()
 	}
 	return nil
+}
+
+// RoutingSource reads only what is needed to check or replace a policy
+// offline, even if the previous policy can no longer be compiled.
+func RoutingSource(path string) (string, routing.BudgetNames, error) {
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		d := newData()
+		return d.Rules, d.RoutingBudgets(), nil
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	var file struct {
+		Rules   string              `json:"routing_rules"`
+		Budgets routing.BudgetNames `json:"budgets"`
+	}
+	if err := json.Unmarshal(b, &file); err != nil {
+		return "", nil, err
+	}
+	return file.Rules, file.Budgets, nil
+}
+
+// InstallPolicy is only used with a stopped proxy. Never silently replace an
+// older policy with a default that might authorize additional spending.
+func InstallPolicy(path, previous, source string) error {
+	raw, err := os.ReadFile(path)
+	var d Data
+	if os.IsNotExist(err) {
+		d = newData()
+	} else if err != nil {
+		return err
+	} else if err := json.Unmarshal(raw, &d); err != nil {
+		return err
+	}
+	if d.Version != 3 && d.Version != 4 {
+		return fmt.Errorf("unsupported configuration version %d", d.Version)
+	}
+	if len(d.Budgets) == 0 {
+		return errors.New("missing budgets")
+	}
+	if d.Rules != previous {
+		return errors.New("rules changed elsewhere. Reload before saving")
+	}
+	d.Version, d.Rules = 4, source
+	d.normalize()
+	if err := d.validate(); err != nil {
+		return err
+	}
+	return (&Store{path: path, data: d}).save()
 }
 
 func (s *Store) save() error {

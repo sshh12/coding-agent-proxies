@@ -191,7 +191,7 @@ func New(cfg Config) (*Server, error) {
 		Metrics:          s.metrics,
 		Limiter:          s.limits,
 		Plans:            s.plans,
-		Runways:          s.runways,
+		Forecasts:        s.routingForecasts,
 		ChatGPT:          proxy.DefaultChatGPT(cfg.ChatGPTUpstream),
 	}
 	s.updater = pricing.NewAutoUpdater(

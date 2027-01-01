@@ -215,9 +215,19 @@ td .swatch { margin-right: 6px; vertical-align: -1px; }
   border: 1px solid var(--grid); border-radius: 8px; width: 100%; margin: 0;
   background: var(--plane); color: var(--ink); padding: 13px 14px;
   font: 13px/1.6 ui-monospace, "Cascadia Mono", Consolas, monospace;
-  overflow: auto; tab-size: 2; max-height: 66vh;
+  overflow: auto; tab-size: 4; max-height: 70vh; font-variant-ligatures: none;
 }
-#rules-input { resize: vertical; }
+.rule-editor { position: relative; }
+#rules-input { position: relative; display: block; resize: vertical; padding-left: calc(14px + 6ch); color: transparent; caret-color: var(--ink); background: transparent; }
+#rules-input[hidden] { display: none; }
+#rules-input::selection { background: color-mix(in srgb, var(--accent) 25%, transparent); }
+.rule-editor.editing #rules-code { position: absolute; inset: 0; height: 100%; pointer-events: none; overflow: hidden; }
+.rule-editor.editing .rule-line { padding: 0; white-space: pre; }
+.rule-editor.editing .rule-line::before { margin: 0 1.5ch 0 0; width: 4.5ch; box-sizing: border-box; padding: 0 1ch 0 0; }
+.rule-line .string { color: var(--s2); }
+.rule-line .number { color: var(--s3); }
+.rule-trace, #routing-msg { white-space: pre-wrap; overflow-wrap: anywhere; }
+.rule-trace { max-height: 20em; overflow: auto; padding: 10px; border-radius: 6px; background: var(--plane); color: var(--ink); font: 12px/1.55 Consolas, monospace; }
 #rules-code { counter-reset: line; }
 .rule-line { display: block; min-height: 1.6em; }
 .rule-line::before {
@@ -247,6 +257,7 @@ td .swatch { margin-right: 6px; vertical-align: -1px; }
 @media (max-width: 800px) {
   .rules-grid { grid-template-columns: minmax(0, 1fr); gap: 14px; }
   #rules-code, #rules-input { padding: 10px 6px; font-size: 12px; }
+  #rules-input { padding-left: calc(6px + 6ch); }
   .rule-line { padding-left: 5ch; white-space: pre-wrap; overflow-wrap: anywhere; }
   .rule-line::before { margin-left: -5ch; margin-right: 1ch; padding-right: 1ch; }
 }

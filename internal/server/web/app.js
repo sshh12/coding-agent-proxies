@@ -448,7 +448,7 @@ let savedRules = null, ruleVersion = 0, previewVersion = 0;
 
 function updatePreviewAccounts() {
   const { tool, sub, fast } = rulePreview.elements;
-  const codex = tool.value === "codex";
+  const codex = ["codex", "exec"].includes(tool.value);
   fast.disabled = fast.parentElement.hidden = codex;
   const options = (statusDoc?.accounts || []).filter(a => a.kind === "plan" && a.tool === (codex ? "codex" : "claude"));
   const key = JSON.stringify(options.map(a => [a.id, a.name]));
@@ -463,21 +463,29 @@ function updatePreviewAccounts() {
   }
 }
 
-function renderRules(rules) {
-  savedRules = rules;
-  const lines = rules.trimEnd().split("\n").map((line) => {
+function highlightPolicy(source) {
+  const lines = source.split("\n").map((line) => {
     const row = el("span", { class: "rule-line" });
-    for (const token of line.match(/"[^"]*"|#.*|[\w.%-]+|[^\w.#"%-]+|"/g) || []) {
+    const tokens = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#.*|\w+|[^\w#'"]+|./g;
+    for (const token of line.match(tokens) || []) {
       const kind = token.startsWith("#") ? "comment"
-        : /^(start|live|handoff)$/.test(token) && line.trim().startsWith(token) ? "phase"
-        : /^(if|unless|by|and|not|off)$/.test(token) ? "keyword"
-        : /^(login|included|api_credit|api_budget|usage_credits)$/.test(token) ? "source" : "";
+        : /^["']/.test(token) ? "string"
+        : /^(start|live|offer_on_exit)$/.test(token) ? "phase"
+        : /^(def|return|if|elif|else|for|in|or|and|not|lambda|True|False|None|pass|break|continue)$/.test(token) ? "keyword"
+        : /^(ctx|budget_id|max|min|sorted|len|range|any|all)$/.test(token) ? "source"
+        : /^\d+$/.test(token) ? "number" : "";
       row.append(kind ? el("span", { class: kind, text: token }) : token);
     }
     return row;
   });
   ruleCode.replaceChildren(...lines);
-  editRules.disabled = rulePreview.querySelector("button").disabled = false;
+}
+
+function renderRules(rules) {
+  savedRules = rules;
+  highlightPolicy(rules.trimEnd());
+  editRules.disabled = false;
+  for (const button of rulePreview.querySelectorAll("button")) button.disabled = false;
   ruleDecision.replaceChildren();
   previewVersion++;
 }
@@ -500,10 +508,16 @@ function editingRules(editing) {
   previewVersion++;
   ruleDecision.replaceChildren();
   say("routing-msg", "");
-  editRules.hidden = ruleCode.hidden = editing;
+  editRules.hidden = editing;
+  ruleCode.parentElement.classList.toggle("editing", editing);
+  ruleCode.tabIndex = editing ? -1 : 0;
+  ruleCode.setAttribute("aria-hidden", String(editing));
+  highlightPolicy(editing ? savedRules : savedRules.trimEnd());
+  ruleCode.scrollTop = ruleCode.scrollLeft = 0;
   ruleActions.hidden = ruleInput.hidden = !editing;
   if (editing) {
     ruleInput.value = savedRules;
+    ruleInput.scrollTop = ruleInput.scrollLeft = 0;
     ruleInput.rows = Math.max(12, Math.min(32, savedRules.trimEnd().split("\n").length + 1));
     ruleInput.focus({ preventScroll: true });
   } else editRules.focus({ preventScroll: true });
@@ -519,7 +533,7 @@ saveRules.onclick = async () => {
     });
     renderRules(result.rules);
     editingRules(false);
-    say("routing-msg", "Rules saved.", "ok-text");
+    say("routing-msg", "Policy saved.", "ok-text");
   } catch (err) {
     say("routing-msg", err.message, "err-text");
     ruleInput.focus();
@@ -527,10 +541,27 @@ saveRules.onclick = async () => {
     ruleInput.readOnly = saveRules.disabled = cancelRules.disabled = false;
   }
 };
+ruleInput.onscroll = () => {
+  ruleCode.scrollTop = ruleInput.scrollTop;
+  ruleCode.scrollLeft = ruleInput.scrollLeft;
+};
 ruleInput.onkeydown = (e) => {
+  if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.isComposing) {
+    const line = ruleInput.value.slice(0, ruleInput.selectionStart).split("\n").pop();
+    const indent = line.match(/^\s*/)[0] + (line.trimEnd().endsWith(":") ? "    " : "");
+    if (indent) {
+      e.preventDefault();
+      ruleInput.setRangeText("\n" + indent, ruleInput.selectionStart, ruleInput.selectionEnd, "end");
+      ruleInput.dispatchEvent(new Event("input"));
+    }
+  }
   if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); saveRules.click(); }
 };
-rulePreview.oninput = ruleInput.oninput = () => {
+rulePreview.oninput = ruleInput.oninput = (e) => {
+  if (e.target === ruleInput) {
+    highlightPolicy(ruleInput.value);
+    ruleInput.onscroll();
+  }
   updatePreviewAccounts();
   previewVersion++;
   ruleDecision.replaceChildren();
@@ -540,23 +571,26 @@ rulePreview.onsubmit = async (e) => {
   e.preventDefault();
   const version = ++previewVersion;
   const query = new URLSearchParams(new FormData(rulePreview));
-  if (query.get("tool") === "print") {
-    query.set("tool", "claude");
-    query.set("once", "1");
+  const tool = query.get("tool");
+  if (["exec", "print", "sdk"].includes(tool)) {
+    query.set("tool", tool === "exec" ? "codex" : "claude");
+    query.set("mode", tool);
   }
-  ruleDecision.textContent = "Checking rules…";
+  const explain = e.submitter?.value === "explain";
+  ruleDecision.textContent = "Checking policy…";
   try {
     const d = await api("/api/routing/preview?" + query, {
-      method: "POST", body: JSON.stringify({ rules: ruleInput.hidden ? savedRules : ruleInput.value }),
+      method: "POST", body: JSON.stringify({ explain, rules: ruleInput.hidden ? savedRules : ruleInput.value }),
     });
     if (version !== previewVersion) return;
     const line = (label, value) => el("div", {}, el("strong", { text: label }), " ", value);
     ruleDecision.replaceChildren(
       ...(d.project ? [line("Project", d.project)] : []),
-      line("Start", d.name + (d.account === d.project_account ? " · last used here" : "")),
+      line("Start", !d.account ? "No subscription" : d.name + (d.account === d.subscription_last_here ? " · last used here" : "")),
       line("Live", (d.payments || []).join(" → ") || "No eligible source"),
-      line("Handoff", d.other ? (query.has("once") ? "Rerun with --account " + d.other : "Offer " + d.other + " on interactive exit") : "None now"),
+      line("On exit", d.other ? (query.has("mode") ? "Rerun with --account " + d.other : "Offer " + d.other + " on interactive exit") : "None now"),
       ...[d.spent, ...(d.skipped || [])].filter(Boolean).map((text) => el("div", { class: "rule-note", text })));
+    if (d.trace?.length) ruleDecision.append(el("pre", { class: "rule-trace", text: d.trace.join("\n") }));
   } catch (err) {
     if (version === previewVersion) ruleDecision.replaceChildren(el("span", { class: "err-text", text: err.message }));
   }
@@ -2114,7 +2148,7 @@ async function loadPricing() {
     el("p", { class: "sub muted", text: "Costs are worked out by the local proxy from token counts and a public price list by LiteLLM. Only the list is used, none of LiteLLM's code. Prices for newer models are added by hand." }),
     meta, unpriced,
     p.free_auto_reviews ? el("p", {}, el("code", { text: "codex-auto-review" }),
-      " costs $0 with a ChatGPT login. These safety checks do not count toward plan limits. ",
+      " costs $0 with a ChatGPT login. These safety checks do not count toward subscription limits. ",
       el("a", { href: "https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan", target: "_blank", rel: "noopener", text: "OpenAI billing details" })) : null,
     autoBox,
     el("div", { class: "actions" },

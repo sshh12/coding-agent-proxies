@@ -44,6 +44,7 @@ import (
 	"github.com/sshh12/coding-agent-proxies/internal/limits"
 	"github.com/sshh12/coding-agent-proxies/internal/plan"
 	"github.com/sshh12/coding-agent-proxies/internal/pricing"
+	"github.com/sshh12/coding-agent-proxies/internal/routing"
 	"github.com/sshh12/coding-agent-proxies/internal/store"
 	"github.com/sshh12/coding-agent-proxies/internal/usage"
 )
@@ -63,6 +64,7 @@ var managedStrip = []string{"Authorization", "X-Api-Key", "Chatgpt-Account-Id", 
 // Launch is the context a launcher embeds in its base URL (for clients like Codex's
 // built-in provider that can't send custom headers).
 type Launch struct {
+	Mode   string `json:"m,omitempty"`
 	Token  string `json:"t"`
 	Run    string `json:"r,omitempty"`
 	Cwd    string `json:"c,omitempty"`
@@ -131,7 +133,7 @@ type Proxy struct {
 	AllowPassthrough bool
 	Metrics          *Metrics
 	Limiter          Limiter // optional monthly budgets for the API keys
-	Runways          func(context.Context, *keystore.Data, Session, time.Time) map[string]*float64
+	Forecasts        func(context.Context, *keystore.Data, Session, time.Time) map[string]routing.Forecast
 	Plans            *plan.Tracker // subscriptions, for auto sessions
 	ChatGPT          *url.URL      // where a ChatGPT login's requests go
 	StrikeGap        time.Duration // tests only: how far apart rate limits count, instead of the wait asked for

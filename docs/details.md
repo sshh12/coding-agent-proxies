@@ -42,183 +42,148 @@ session's own paid usage credits. The proxy reevaluates the live rules for each 
 * Short "slow down" replies are waited out. They don't count as a used-up subscription.
 * Once a provider has begun to answer, a request is never sent again somewhere else.
 
-**Live sessions keep their login.** If another plan has room and API funding runs out, the starter rules
+**Live sessions keep their login.** If another subscription has room and API funding runs out, the starter rules
 stop before spending usage credits. After an interactive session exits, press **s** to reopen the conversation
-on the offered account. The launcher can also offer that handoff while API funding remains available.
-A one-shot command shows how to rerun with `--account` if another plan has room and no source can pay.
+on the offered account. The launcher can also offer that switch while API funding remains available.
+A one-shot command shows how to rerun with `--account` if another subscription has room and no source can pay.
 If the local proxy dies, an open session starts it again within seconds.
 
 When resuming by conversation ID, the launcher uses the login with the most recently updated local copy.
 For an unnamed resume such as `--continue` or `resume --last`, it uses the latest known login for the project
 when available and lets the CLI choose from its history. A resume copies a transcript between login folders
-only when you explicitly select an account or confirm a handoff.
+only when you explicitly select an account or confirm a switch.
 
 ## Routing rules
 
-Open **Overview → Routing rules** to edit, preview and save. The CLI works with the same rules.
-Preview checks local state without sending a model request or saving a draft.
+The dashboard and CLI share one Starlark policy. Open **Overview → Routing policy** to edit,
+preview, explain and save it. The policy controls sessions launched with `apx claude` or `apx codex`
+and their aliases. Direct requests using a client token follow the configured API key order.
+
+### Test a policy
 
 ```powershell
-apx routing show | Set-Content -Encoding utf8 original.txt
-Copy-Item original.txt routes.txt
-# Edit routes.txt.
-apx routing check routes.txt
-apx routing preview claude --rules routes.txt --project . --model opus
-apx routing preview claude --rules routes.txt --print
-apx routing preview claude --account work --exhausted
-apx routing preview codex --rules routes.txt --account work --json
-apx routing apply routes.txt --if-current original.txt
+apx routing show | Set-Content -Encoding utf8 original.star
+apx routing default | Set-Content -Encoding utf8 starter.star
+Copy-Item original.star routes.star
+# Edit routes.star before checking it.
+apx routing check routes.star
+apx routing preview claude --rules routes.star --project . --model opus
+apx routing explain claude --rules routes.star --mode print --account work --exhausted
+apx routing explain codex --rules routes.star --mode exec --json
+apx routing apply routes.star --if-current original.star
 ```
 
-Use `-` for standard input wherever a file is accepted. For example, `apx routing show | apx routing check -`
-validates the saved program. `--fast` models Claude fast mode. By default, preview uses the current folder.
-Use `--project DIR` for a checkout and its login history, or `--project-name "Client App"` to match a
-Usage label without looking up history. A blank project in the dashboard previews a new project.
-`apx routing apply routes.txt` validates and saves. Add `--if-current original.txt` to reject the save
-if the active rules have changed since you exported them. Changes apply on the next request.
+* `show` prints your saved policy. `default` prints the [starter policy](../internal/routing/default.star).
+  Use `-` for standard input, as in `apx routing show | apx routing check -`.
+* `check` compiles the file and checks the three function signatures. Use `preview` to exercise a
+  particular path and catch runtime mistakes such as misspelled field names or missing measurements.
+* `explain` adds executed conditions and returns with line numbers, up to 100 entries. Use `--json`
+  for a machine-readable decision and trace. An explicit login skips `start`.
+* Both commands use the active policy unless you pass `--rules FILE`. They read local data without
+  sending model requests, editing the policy or changing balances.
+* `apply` validates and saves. The optional `--if-current ORIGINAL` rejects stale edits. Open sessions
+  use the new policy on the next request. A session's login stays fixed.
 
-Use **Simulate plan limit** or `--exhausted` to see what happens when the selected login reaches its limit.
-The simulation uses current readings for all other inputs. For a budget that resets at midnight, the
-first request after midnight checks the new balance automatically.
+Use `--project DIR` to include checkout history, or `--project-name "Client App"` for an exact **Usage**
+label without that history. The default is the current directory. Use `--mode interactive` (default),
+`--mode print` (also `--print`) or `--mode sdk` for Claude, and `--mode interactive` or `--mode exec`
+for Codex. Claude also supports `--fast`. `--exhausted` simulates a blocking limit **after** subscription
+selection. Use `--account` to pin the subscription under test.
 
-### Test a budget cutoff
-
-Run `apx limit` to find budget IDs in brackets. `apx limit --json` returns each budget's ID, name, limit,
-balance and reset time. For example, to keep the last $25 of budget `main` for other projects, replace
-the bare `api_budget` line under `live` with these three rules.
-
-```text
-  api_budget unless project = "Side project"
-  api_budget if budget = main and usd_left >= 25
-  api_budget unless budget = main
-```
-
-With this draft, the project can still use `main` at $25. It skips that budget at $24.99. Other named
-projects can use it at either balance. The proxy checks completed spend, so requests already in flight
-can take the balance below the cutoff.
+Test a monthly reserve on either side of its cutoff with a draft from the [examples](routing-examples.md).
 
 ```powershell
-apx routing preview claude --rules routes.txt --project-name "Side project" --exhausted --budget-left main=24.99
-apx routing preview claude --rules routes.txt --project-name "Side project" --exhausted --budget-left main=25
-apx routing preview codex --rules routes.txt --project-name "Other" --exhausted --budget-left main=24.99 --json
+apx routing explain claude --rules routes.star --project-name "Side project" --exhausted --budget-left main=24.99
+apx routing explain claude --rules routes.star --project-name "Side project" --exhausted --budget-left main=25
 ```
 
-`--budget-left ID=USD` accepts a budget ID or display name and a balance from zero to the monthly limit.
-Repeat it for different budgets. Unlimited budgets have no balance to simulate. For credits, enter the
-balance before the reserve. The proxy still checks the provider, key health, credit dates and request type.
-The preview recalculates eligibility, percentage left and time remaining using the recent pace.
-`--json` includes simulated amounts in `assumed_budget_left`. Previews leave actual balances and rules unchanged.
+Repeat `--budget-left ID=USD` for other budgets. Use IDs or unambiguous names from `apx limit`.
+Amounts must fit within the configured monthly limit and represent the balance before any credit reserve.
+Simulated balances cannot reactivate disabled keys or renew grants. JSON includes `assumed_budget_left`.
 
-### Starter rules
+### How decisions work
 
-The initial program is below. A migration preserves existing spending opt-outs by leaving out those live sources.
+All three functions take one argument. They return objects supplied by the proxy. Strings, invented keys
+and subscriptions from another provider cannot authorize a payment.
 
-```text
-start
-  login by project, remaining if eligible(included) and not near_limit
-  login by project, remaining if eligible(included)
-  login by project if unknown
-  login by project if eligible(usage_credits)
-  login by project
+1. **`start(ctx)`** returns one of `ctx.subscriptions` (signed-in subscriptions for this tool) or `None`
+   to decline the launch. `ctx.subscription_last_here` is the last subscription used in the checkout
+   if available, otherwise `None`. The starter favors measured included usage away from a limit,
+   then remaining included usage, unknown readings, usable paid extras, then any available login.
+   Within a group it prefers the last subscription here, then the largest measured allowance.
+2. **`offer_on_exit(ctx)`** chooses from `ctx.alternative_subscriptions` or returns `None`. Alternatives
+   have confirmed included usage for this model. The proxy checks the chosen login and retries without it
+   if it has signed out. The starter requires `ctx.subscription.exhausted` and avoids alternatives near
+   their limits. A policy can also offer a switch earlier. The proxy evaluates this choice before
+   `live` so it can affect spending. Only an interactive exit can prompt to move the conversation,
+   and moving it requires confirmation. A one-shot command can suggest a rerun with `--account`.
+3. **`live(ctx)`** returns a list of eligible payments in preference order, including on the first request.
+   `ctx.subscription` is the fixed session login. `ctx.exit_subscription` is the offer above or `None`.
+   Return `[]` to stop. Duplicate entries count once. Retries drop failed candidates and reevaluate the
+   policy before an answer starts. No stops or failures silently enable other sources.
 
-live
-  included unless near_limit
-  api_credit if tool = claude
-  api_budget
-  included
-  usage_credits unless handoff
+The proxy skips exit offers for Claude fast mode and free Codex automatic reviews. A free review can
+only use the ChatGPT login. It cannot change the conversation's exit offer.
 
-handoff
-  login by remaining if exhausted and not near_limit
-```
+### Fields and units
 
-* **start** selects a login for the requested tool. `project` prefers the last successful login in the checkout,
-  including API-funded requests and native CLI history with a known project folder. Nested worktrees follow the
-  checkout. Separate checkout paths stay separate. The first rule ranks logins with enough room to avoid the overage thresholds.
-  The second allows logins near those thresholds if no safer measured plan is available. Within each tier,
-  `project` wins first, then `remaining` ranks the others.
-  A known allowance outranks a login without readings. If every plan is spent, choose a login with usable
-  extra credits as a last resort for later, then any login. The live rules still decide what pays.
-  `--account` skips this section. Management commands such as logout use the CLI's normal environment
-  unless an account is specified.
-* **live** orders payment sources for the session's login and provider. Keys within a class keep their order
-  unless ranked explicitly. A failed key is skipped on retries. The second `included` line lets a nearly full
-  plan cover a request when API funding is unavailable. Each candidate is tried at most once for fallback.
-  Remove a source from this section to exclude it. If no source matches, the proxy stops. Included usage
-  and paid overage use the same provider login. A provider can bill a request that crosses its limit before
-  reporting it, so disable paid usage at the provider if you need a hard block. Free Codex auto-reviews
-  can use only the ChatGPT login, even after the plan runs out. A review cannot change the exit offer.
-* **handoff** ranks other logins with confirmed headroom for the same tool and model. It can only offer a move
-  after exit. The starter rule excludes logins at risk of overage with `not near_limit`.
-  The `handoff` test means an alternative qualifies, even for a one-shot command where
-  users must rerun manually. Use `off` as the only line to disable this check. That also makes
-  `usage_credits unless handoff` allow paid extras whenever eligible. Remove the line to exclude them.
+Every function can read `ctx.tool` (`"claude"` or `"codex"`), `ctx.provider` (`"anthropic"` or
+`"openai"`), `ctx.mode`, `ctx.project`, `ctx.model` and `ctx.fast`. Project and model are empty strings
+when unknown. Project names match **Usage** exactly. Separate checkouts can share a label and have
+different login histories. Use stable subscription and budget IDs from `apx accounts` and `apx limit`.
 
-Write one line per rule, with all three sections present. Whitespace separates words. `#` starts a comment.
-The first matching line for each candidate wins. `by` ranks from highest to lowest, left to right.
-Use `if` with tests joined by `and`. Negate individual tests with `not`, as in
-`usage_credits if tool = claude and not handoff`. The shorthand `unless` accepts one test.
-Another line can express an alternative. Use `<`, `<=`, `=`, `>=` or `>` for numbers.
-Missing measurements sort last and fail comparisons, including negated comparisons.
-
-| Test or field | Meaning |
+| Subscription field | Meaning |
 | --- | --- |
-| `tool = claude`, `tool = codex` | Scope a rule to the tool and its provider. |
-| `project = "client app"` | Exact project name from **Usage → Group chart & table by → Project**, available in all three sections. Double quotes allow spaces and `#`. |
-| `account = work`, `budget = main`, `key = primary`, `model = gpt-6` | Match an exact account ID, API budget ID, key ID or model. Launch knows only a model supplied on the command line. |
-| `eligible(included)` | This login has measured room for this model. Claude fast mode has no included allowance. |
-| `eligible(api_credit)` | A healthy key on a qualifying monthly grant can pay this request. Claude interactive sessions and Codex cannot use Claude grants. |
-| `eligible(api_budget)` | A healthy key for this provider has a usable ordinary budget. An unlimited budget qualifies. |
-| `eligible(usage_credits)` | The provider reports enabled, funded extras and included usage cannot cover this request. |
-| `unknown`, `near_limit` | No applicable reading, or a risk of overage at the thresholds above. |
-| `exhausted` | The pinned plan has a blocking limit for this model. |
-| `remaining >= 10%`, `usd_left > 5` | Smallest percentage left across applicable windows, or percentage and spendable dollars on an API budget. Monthly credit excludes its reserve. Unlimited budgets have no numeric balance. |
-| `runway > 90m` | Time until depletion at the recent pace, using measured weekly limits or API spend. The estimate assumes no intervening reset. A spent plan has zero time left. Otherwise a missing rate gives an unknown estimate. |
-| `plan_remaining`, `plan_runway` | The active plan's values while considering a live payment or a handoff. Use these on `usage_credits` to check the plan. Extras have no separate measured percentage or forecast. |
+| `s.id`, `s.name` | Stable account ID and display name. |
+| `s.remaining`, `s.used` | Percent left and used on the tightest applicable limit, from 0 to 100, or `None` without a reading. |
+| `s.unknown`, `s.exhausted` | Missing readings and a confirmed blocking limit, respectively. |
+| `s.near_limit` | Paid extras can pay and usage has reached 98% of a five-hour limit or 99% of a longer limit. |
+| `s.eligible(source)` | Provider and request eligibility for `"included"`, `"api_credit"`, `"api_budget"` or `"usage_credits"`. API checks consider available keys for the tool. Included eligibility requires a reading. |
+| `s.runway_hours`, `s.active_sessions` | Estimated hours left and recent session count for the applicable weekly limits. |
 
-The project name comes from the checkout root, or the working folder outside a checkout. Two checkouts
-that appear under the same name in Usage match the same `project = ...` condition. The `by project`
-ranking uses each checkout's own history. Preview shows the resolved project name.
-A missing project fails both positive and negated project tests.
+In `live`, concatenate or filter these lists. Each entry has a `source` matching the strings above.
 
-Eligibility always checks the provider before applying preferences. A rule can exclude a source or prioritize
-another based on eligibility. A failed login or key drops out of eligibility for the rest of that request.
-Rules cannot enable a disabled key, reopen a spent budget, or change the live login.
-For example, place `api_budget by usd_left if tool = codex and runway >= 2h` before `api_budget` to prioritize
-longer-lasting Codex budgets. Add `login by remaining if plan_runway < 30m` in `handoff` to offer a move early.
+| Payment list | What it contains |
+| --- | --- |
+| `ctx.included` | The current subscription when it can be tried. A login without readings can still be tried. |
+| `ctx.api_credits` | Eligible monthly credit keys for Claude print and SDK calls. |
+| `ctx.api_budgets` | Ordinary API keys with room in their budgets, in configured key order. |
+| `ctx.usage_credits` | Paid extras on the same subscription when enabled and usable after a limit or for fast mode. |
 
-### Routing by project and remaining allowance
+API entries have `id` (budget ID), `key_id`, `usd_left` (spendable dollars after any credit reserve),
+`remaining` (spendable percentage), `active_sessions` and `runway_hours`. Unlimited budgets have
+`None` for both balance fields. `ctx.budget("main")` returns the first eligible ordinary key on that
+budget or `None`. Filter the full list to keep multiple keys on the same budget.
 
-For example, `login if project = "client app" and account = work` in `start` prioritizes a particular
-subscription. Put `api_budget if project = "client app" and budget = team and plan_remaining <= 5%`
-above `included` in `live` to use that budget from 95% usage on the tightest applicable plan limit.
-The next request uses the latest reported reading. A single request can cross the threshold. If the
-budget is blocked, the proxy continues down the rules. Keep an appropriate fallback for missing readings
-and unexpected provider refusals. A bare `api_budget` can admit other budgets on that project.
+Use `budget_id("Work")` to resolve a display name to the configured budget ID. It ignores case
+and surrounding whitespace and searches all configured budgets, including exhausted budgets and
+those without keys. A name must match exactly one display name. The lookup grants no payment
+access. Provider, balance and key checks still determine which payments appear in `live`.
 
-See [six complete policies and the limits of each](routing-examples.md). Direct requests made with
-the proxy's client token have their own key order. These rules govern auto sessions.
+Put `WORK = budget_id("Work")` above the functions to resolve it once at load time. Then use
+`ctx.budget(WORK)` for the first eligible key or `[b for b in ctx.api_budgets if b.id == WORK]`
+for all of them. A missing or ambiguous top-level reference fails `check` and prevents saving the
+policy or a conflicting budget edit. Before renaming a referenced budget, replace the lookup with
+its stable ID, rename the budget, then update the policy to use the new name.
 
-### Choosing API funding first
+Session counts cover the last 30 minutes. Forecasts use chart rates at the current load, without
+intervening resets. Missing rates give `None` and an exhausted subscription has zero runway.
+The proxy loads this data only on access and reuses rates and counts for 30 seconds. Eligibility
+and balances are checked on each decision.
 
-The `start` section picks the login that owns the session. The `live` section determines who pays,
-including on the very first request. To try a monthly grant first, use included usage next, and reserve
-ordinary API budgets for later, replace the `live` section with this one.
+### Execution and upgrades
 
-```text
-live
-  api_credit if tool = claude
-  included
-  api_budget
-  usage_credits unless handoff
-```
+The proxy compiles the policy on load or save and shares frozen functions across requests.
+Only **Explain** instruments the source. The embedded interpreter has no file, network, import
+or process APIs. It accepts up to 32 KiB of UTF-8 and limits evaluation to 50,000 interpreter steps.
+It runs in the proxy process without a separate memory quota. Install policies you trust.
+Runtime errors stop routing with a diagnostic.
 
-For **all API funding before subscriptions**, move `api_budget` above `included`. Claude interactive
-sessions and Codex skip the grant automatically. If the grant runs out or a key is rejected, the next
-eligible source can pay before an answer starts. The login stays fixed, including with `--account`.
-To limit a preference to a particular budget and tool, use a line such as
-`api_budget if tool = codex and budget = main and usd_left > 5` above `included`.
-A later `api_budget` line can still match other keys.
+To upgrade a version 3 configuration, export the old policy with `apx routing show`, port it to
+Starlark and pass `-RoutingPolicy .\routes.star` to the installer. It checks the file before stopping
+the proxy. With the new binary and a stopped proxy, `apx routing apply routes.star` can also install
+the replacement directly. Earlier configuration versions must first be upgraded to version 3.
+The proxy never substitutes a new spending policy for an existing one automatically.
 
 ## Accounts
 
@@ -411,7 +376,7 @@ apx pricing update --tag v1.111.0      # for development: change the built-in li
 * Codex shows "Running without the shared background server… requires embedded mode" because of the `-c` option. That is expected.
 * With a ChatGPT login, [OpenAI makes automatic safety reviews free](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan).
   The dashboard keeps `codex-auto-review` requests and tokens visible, assigns them $0 cost and value, and excludes
-  them from plan limits. API key requests still use API pricing.
+  them from subscription limits. API key requests still use API pricing.
 * Claude's thinking blocks belong to the account that made them. After a switch between subscription and API key, the API drops older
   ones without billing them. The conversation's text carries over.
 

@@ -1,207 +1,163 @@
-# Routing examples
+# Starlark routing examples
 
-Each example is a complete policy for `apx claude` and `apx codex`. Use **Overview → Routing rules**
-to preview a draft. Replace the sample project names and account, key and budget IDs before using it.
-To test a file without saving it or sending a model request, run these commands from a project folder.
+Each example is a complete policy. Replace the project names and IDs with your own before saving.
+Use **Overview → Routing policy → Explain** or save a script as `draft.star` and test it from a checkout.
 
 ```powershell
-apx routing check draft.txt
-apx routing preview claude --rules draft.txt
-apx routing preview claude --rules draft.txt --print --exhausted
-apx routing preview codex --rules draft.txt --exhausted
+apx routing check draft.star
+apx routing explain claude --rules draft.star
+apx routing preview claude --rules draft.star --mode print --exhausted
+apx routing explain codex --rules draft.star --mode exec --exhausted
 ```
 
-The [language reference](details.md#routing-rules) explains each field. The first matching line for
-each candidate sets its priority. If no eligible source matches, the request stops. Every example
-below omits an explicit paid usage credit route. Providers can still bill a request that crosses a
-limit if you enable extra usage with them. Disable it there if you need a hard stop.
+The [policy reference](details.md#routing-rules) lists the fields. These examples intentionally
+choose different fallback orders. To keep your current preferences, edit only the relevant
+function in a copy of `apx routing show`.
 
-## 1. Choose the subscription and API budget by project
+## Use monthly credit before included usage
 
-A contractor has work and home subscriptions for each tool. **Client App** should use the company
-budget as soon as the active subscription reaches 95% usage. **sandbox** should stay on the
-subscription until it runs out, then use the personal budget.
+For eligible Claude print and SDK requests, spend the grant first. Swap the return line for
+`return ctx.api_credits + ctx.api_budgets + ctx.included` to prefer **all** API funding on either
+provider. Interactive Claude and Codex have an empty `ctx.api_credits` list.
 
-```text
-start
-  login if project = "Client App" and account = claude-work
-  login if project = "Client App" and account = codex-work
-  login if project = sandbox and account = claude-home
-  login if project = sandbox and account = codex-home
+```python
+def start(ctx):
+    return ctx.subscription_last_here or (ctx.subscriptions[0] if ctx.subscriptions else None)
 
-live
-  api_budget if project = "Client App" and budget = company and plan_remaining <= 5%
-  included
-  api_budget if project = "Client App" and budget = company
-  api_budget if project = sandbox and budget = personal
+def live(ctx):
+    return ctx.api_credits + ctx.included + ctx.api_budgets
 
-handoff
-  off
+def offer_on_exit(ctx):
+    return None
 ```
 
-At 94% on Client App, the subscription pays first. At 95%, the first API rule wins. If the company
-budget is unavailable, the plan can still pay. The second company rule catches an earlier refusal.
-Once the limit resets, the next request checks the new balance. An unmatched project has no automatic
-start. An explicit `--account` still permits that login's included usage.
+## Choose a subscription and a budget by project
 
-Copy the project label exactly from **Usage → Group chart & table by → Project**. Nested worktrees use the same label
-as the enclosing checkout. Two folders grouped under one label share a condition. Project names are
-routing preferences, so avoid relying on a folder name alone to enforce client isolation.
+Use a different account for the same project on each tool. Projects outside the map keep their
+last login when available. A missing required login stops automatic launch. An explicit
+`--account` still overrides it. The live policy permits only the designated budget for a mapped
+project and only included usage elsewhere.
 
-## 2. Spend the monthly grant first
+```python
+PROJECTS = {
+    "Client App": {"claude": "work", "codex": "team", "budget": "company"},
+    "Side project": {"claude": "home", "codex": "personal", "budget": "personal"},
+}
 
-One person owns several interchangeable subscriptions and API budgets. Claude print jobs should use
-a qualifying grant before touching a subscription. Interactive Claude and Codex skip that grant.
-The previous login for this checkout wins among plans with safe headroom.
+def start(ctx):
+    project = PROJECTS.get(ctx.project)
+    if project:
+        for s in ctx.subscriptions:
+            if s.id == project[ctx.tool]:
+                return s
+        return None
+    return ctx.subscription_last_here or (ctx.subscriptions[0] if ctx.subscriptions else None)
 
-```text
-start
-  login by project, remaining if eligible(included) and not near_limit
-  login by remaining
+def live(ctx):
+    project = PROJECTS.get(ctx.project)
+    if not project:
+        return ctx.included
+    return ctx.included + [b for b in ctx.api_budgets if b.id == project["budget"]]
 
-live
-  api_credit if tool = claude
-  included unless near_limit
-  api_budget
-  included
-
-handoff
-  login by remaining if exhausted
+def offer_on_exit(ctx):
+    return None
 ```
 
-To spend all eligible API funding first, move `api_budget` immediately after `api_credit` and remove
-`included unless near_limit`. The remaining `included` line handles fallback.
+## Switch to an API budget at 95% usage
 
-## 3. Keep work and personal spending separate by login
+Prefer the company budget for one project once the tightest applicable limit reaches 95%.
+Keep included usage as a fallback if the budget runs out. With no reading, try the subscription first.
 
-A developer uses a personal login by default for new sessions and adds `--account claude-work` or
-`--account codex-work` for work. A home session should never select a company key. No automatic
-handoff should suggest the other identity.
+```python
+def start(ctx):
+    available = [s for s in ctx.subscriptions if s.eligible("included")]
+    if available:
+        return max(available, key = lambda s: s.remaining)
+    return ctx.subscriptions[0] if ctx.subscriptions else None
 
-```text
-start
-  login if account = claude-home
-  login if account = codex-home
+def live(ctx):
+    company = [b for b in ctx.api_budgets if b.id == "company"]
+    if ctx.project == "Client App" and (ctx.subscription.used or 0) >= 95:
+        return company + ctx.included
+    return ctx.included + company
 
-live
-  included unless near_limit
-  api_credit if account = claude-work and budget = team-grant
-  api_budget if account = claude-work and budget = company
-  api_budget if account = codex-work and budget = company
-  api_budget if account = claude-home and budget = personal and usd_left > 5
-  api_budget if account = codex-home and budget = personal and usd_left > 5
-
-handoff
-  off
+def offer_on_exit(ctx):
+    return None
 ```
 
-With $4 in the personal budget and no included usage, the home session stops even if the company
-budget is full. The chosen login determines the budget in this policy. For a work project that should
-always select work automatically, use the project conditions in example 1.
+## Reserve part of a shared budget
 
-## 4. Several long-running projects share a set of subscriptions
+Replace `"Main"` with the display name of the shared budget from `apx limit`. For Side project and
+unknown projects, allow the shared budget at exactly $25 and skip it below that amount. All other eligible keys keep their relative order. A missing balance fails the reserve check.
+The threshold is checked before a request, so one response can take the balance below $25.
 
-A developer runs several agents at once. Keep the last login for a checkout when it has at least
-two hours of estimated runway and 15% remaining. Otherwise favor the plan with the most headroom.
-Below 45 minutes, prefer an eligible grant and offer a longer-lasting subscription on interactive exit.
+```python
+SHARED = budget_id("Main")
+RESERVE_USD = 25
 
-```text
-start
-  login by project, remaining if eligible(included) and remaining >= 15% and runway >= 2h
-  login by remaining if eligible(included) and not near_limit
-  login by project if unknown
-  login by project
+def start(ctx):
+    return ctx.subscription_last_here or (ctx.subscriptions[0] if ctx.subscriptions else None)
 
-live
-  api_credit if tool = claude and plan_runway < 45m
-  included unless near_limit
-  api_credit if tool = claude
-  api_budget by runway, usd_left if usd_left > 10 and runway >= 2h
-  api_budget by usd_left if usd_left > 10
+def live(ctx):
+    budgets = ctx.api_budgets
+    if ctx.project in ("Side project", ""):
+        budgets = [b for b in budgets if b.id != SHARED or (b.usd_left or 0) >= RESERVE_USD]
+    return ctx.included + ctx.api_credits + budgets
 
-handoff
-  login by runway, remaining if plan_runway < 45m and runway >= 2h and remaining >= 15%
-  login by remaining if exhausted
+def offer_on_exit(ctx):
+    return None
 ```
 
-The weekly forecast reflects recent aggregate consumption. The percentage guard also considers
-shorter applicable windows. Missing estimates fall through to the next tier. Simultaneous launches
-can choose the same login before the provider reports new usage. This policy does not reserve slots.
+## Spread parallel projects across subscriptions
 
-## 5. Keep the last $25 of a shared budget for releases
+Choose the subscription with the fewest recent sessions, then the most usage left. Prefer API
+funding below 30 minutes of estimated runway. The session count is a rolling measurement,
+so two simultaneous launches can still choose the same subscription.
 
-Regular jobs may use a shared budget above $25. A release engineer runs
-`apx codex --account codex-release` to access the rest and then a separate incident budget.
+```python
+def by_load(s):
+    return (s.active_sessions, -s.remaining)
 
-```text
-start
-  login by project, remaining if eligible(included) and not near_limit and not account = codex-release
-  login by project if not account = codex-release
+def start(ctx):
+    available = [s for s in ctx.subscriptions if s.eligible("included")]
+    if available:
+        return min(available, key = by_load)
+    return ctx.subscriptions[0] if ctx.subscriptions else None
 
-live
-  included unless near_limit
-  api_budget if budget = shared and usd_left > 25
-  api_budget if account = codex-release and budget = shared
-  api_budget if account = codex-release and budget = incident
+def live(ctx):
+    hours = ctx.subscription.runway_hours
+    api = ctx.api_credits + ctx.api_budgets
+    if hours != None and hours < 0.5:
+        return api + ctx.included
+    return ctx.included + api
 
-handoff
-  off
+def offer_on_exit(ctx):
+    if ctx.subscription.exhausted and ctx.alternative_subscriptions:
+        return min(ctx.alternative_subscriptions, key = by_load)
+    return None
 ```
 
-The $25 check uses completed spend. Several requests may start just above that amount. For an
-independent incident allowance, put the incident key on its own budget and leave it out of ordinary
-rules. Reordering keys on one shared budget does not split its balance.
+## Offer another subscription before paying for extra usage
 
-## 6. CI jobs and interactive work have different payers
+Skip ordinary budgets. Allow paid extras only for Claude when no other subscription has
+confirmed headroom. The offer prompts on interactive exit. No live request switches logins.
+To opt out of paid extras entirely, return only `ctx.included` from `live`.
 
-A team runs `apx claude --account build -p ...` in CI. Build jobs may use their grant and CI budget.
-Interactive work stays on included usage. The CI budget is still available when the grant is exhausted.
+```python
+def start(ctx):
+    available = [s for s in ctx.subscriptions if s.eligible("included")]
+    choices = available or ctx.subscriptions
+    if ctx.subscription_last_here in choices:
+        return ctx.subscription_last_here
+    return choices[0] if choices else None
 
-```text
-start
-  login if account = claude-work
-  login by project, remaining if tool = codex
+def live(ctx):
+    if ctx.provider == "anthropic" and not ctx.exit_subscription:
+        return ctx.included + ctx.usage_credits
+    return ctx.included
 
-live
-  api_credit if account = build and budget = team-grant
-  api_budget if account = build and budget = ci
-  included if account = claude-work and not near_limit
-  included if tool = codex and not near_limit
-
-handoff
-  off
+def offer_on_exit(ctx):
+    if ctx.subscription.exhausted and ctx.alternative_subscriptions:
+        return max(ctx.alternative_subscriptions, key = lambda s: s.remaining)
+    return None
 ```
-
-This separates work by login. Running an interactive command with `--account build` also allows
-the CI budget. A grant being unavailable does not establish whether a command is interactive.
-
-## Where the rules stop
-
-| Decision | Where it happens |
-| --- | --- |
-| New login, funding order, project conditions and handoff preferences | The three DSL sections. `--account` overrides only the starting login. |
-| Equally ranked API keys | Configured key order breaks ties. Use `key = primary` to choose one key explicitly. |
-| Eligibility, spending caps, grant reserves, provider restrictions and no replay after output starts | The proxy enforces these even if a rule would prefer a different outcome. |
-| Temporary throttling | The proxy waits out short delays and protects against switching to paid extras after a transient key throttle. A series of separate throttles can make a key unavailable. |
-| Resume and handoff | Named resumes keep the latest transcript owner. Unnamed resumes prefer the checkout's last login. Handoff requires confirmation after exit. |
-| Direct API clients | Calls made with the proxy's client token use provider key order independently of the auto policy. |
-| Dashboard and widget | The server evaluates preview drafts. The status cards report recent outcomes. |
-
-## Possible extensions
-
-These are design ideas. The parser does not accept them today.
-
-1. **Distinguish interactive and batch work.** A `mode` condition would let one login use a CI budget
-   for batch jobs and a different budget for interactive sessions. It should come from the launch
-   command and remain consistent in previews, live requests and handoffs. Grant eligibility is a
-   separate question that also depends on balance and key health.
-2. **Spread work across logins.** A `recent_sessions` condition could count distinct sessions seen in
-   the last 30 minutes, using the dashboard's definition. This would help spread launches without
-   multiplying a consumption rate that already includes concurrent work. A strict cap would require
-   the proxy to reserve capacity when a session starts.
-3. **Separate throttling from exhaustion.** A `throttled` condition would let a user defer API spending
-   and wait during a temporary slowdown. The proxy would still classify errors,
-   enforce bounded retries and protect against replay after output starts.
-4. **Specify direct API ordering.** A separate `direct` section could rank API keys for clients
-   without a subscription login. It would need a migration that preserves direct key order and
-   a preview that distinguishes interactive Claude requests from grant-eligible SDK requests.

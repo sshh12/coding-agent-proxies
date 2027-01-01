@@ -46,7 +46,7 @@ apx claude ▸ Using Work Claude: included usage, then Main API budget
 apx claude ▸ This session on Work Claude: API budget: Main, 5 requests, $0.84 · Included usage, 42 requests ($3.10 at API prices)
 ```
 
-When your subscription is used up and another account still has room, the launcher offers a handoff after exit.
+When your subscription is used up and another account still has room, the launcher offers to continue there on exit.
 
 ```
 Work's weekly limit is used up until Wed 12:00 AM. Home has included usage left (41% used).
@@ -75,67 +75,72 @@ apx codex        # start Codex
 You can track subscription limits and usage without adding API keys. To update, run `git pull` and the
 install script again. Open sessions keep working.
 
+**Upgrading from version 3 of the routing configuration** requires a one-time policy replacement.
+Export the old rules with `apx routing show` before upgrading. Port your preferences to a Starlark file
+and pass `-RoutingPolicy .\routes.star` to the installer. To explicitly choose the starter policy,
+pass `-RoutingPolicy .\internal\routing\default.star`. The installer checks the file before stopping the proxy.
+
 The commands and dashboard are untested on macOS and Linux. The installer and widget require Windows.
 
 ## What pays for a request
 
-For a new session, apx prefers the login last used in this project if it has room without risking paid overage.
-Otherwise it picks the login for that tool with the most room across the applicable limits. Use `--account NAME`
-to override the starting login for one session. The live payment rules still apply. By default, resuming by
-conversation ID keeps the login with the latest copy.
+The [starter policy](internal/routing/default.star) picks a subscription for each new session.
+Within the best available group, it prefers the subscription last used in this checkout, then the one
+with the most included usage left. `--account` overrides that choice. Resuming an existing conversation
+keeps its login when known.
 
-The starter rules try these sources in order on every model request.
+Each request tries included usage, eligible monthly API credit, regular API budgets in key order,
+then the subscription's paid usage credits. With paid extras enabled, API funding moves ahead of
+included usage near a limit. If another subscription has room when yours runs out, the starter policy
+skips paid extras and offers to continue there on interactive exit. Switching requires confirmation.
 
-1. **Included usage** on the session's subscription.
-2. **Monthly API credit** for eligible Claude print and SDK requests.
-3. **API budgets** with a usable key for this provider, in key order.
-4. **Paid usage credits** on the session's own plan, if enabled and no other plan offers a handoff.
+### Customize routing with Starlark
 
-Near a limit that could trigger a paid overage, API funding goes first. A live session keeps its login.
-The proxy reads five-hour, weekly and model-specific limits from the provider and picks up resets automatically.
-
-### Customize routing
-
-Open **Overview → Routing rules** to edit and preview the policy. `start` picks a login, `live` decides
-what pays for each request and `handoff` picks an account to offer when you exit. Moving the conversation
-requires confirmation. The first matching line for each eligible source sets its priority.
+Open **Overview → Routing policy**. Edit a draft, then choose **Explain** to see the decision and
+the lines that ran. **Simulate subscription limit** tests what happens when included usage runs out.
+Saving changes the next request, including in open sessions.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/routing-dark.png">
-  <img alt="Starter routing rules with syntax highlighting and a preview for simulating a plan limit" src="docs/images/routing-light.png">
+  <img alt="Starlark policy editor with numbered lines, preview controls and an Explain button" src="docs/images/routing-light.png">
 </picture>
 
-For example, put this line first under `live` to prefer the `company` budget for one project once the
-subscription reaches 95% usage. The remaining rules still apply if that budget can't pay.
+* `start(ctx)` chooses the login. `ctx.subscription_last_here` holds the last subscription used here.
+* `live(ctx)` orders the eligible ways to pay. A live request always keeps its login.
+* `offer_on_exit(ctx)` chooses an optional subscription to offer on exit. It runs before `live`
+  so `ctx.exit_subscription` can guide payment choices. The starter policy offers a switch only
+  after exhaustion. You can change that condition.
 
-```text
-  api_budget if project = "Client App" and budget = company and plan_remaining <= 5%
+For example, to prefer a project budget at 95% usage, add these lines just inside `live(ctx)`
+in the starter policy. Use the project name from **Usage** and a budget ID from `apx limit`.
+
+```python
+    if ctx.project == "Client App" and (ctx.subscription.used or 0) >= 95:
+        company = [b for b in ctx.api_budgets if b.id == "company"]
+        if company:
+            return company + ctx.included
 ```
 
-Use the project name from **Usage → Group chart & table by → Project**. `by project` ranks logins by
-history in the current checkout, so two folders with the same name can have different preferred logins.
+To refer to a budget by display name, define `COMPANY = budget_id("Company")` at the top of
+the file and use `b.id == COMPANY`. The proxy resolves the name when the policy loads, even if
+the budget is currently exhausted. Missing or ambiguous names fail validation.
 
-You can also test a draft from the terminal. Preview uses local readings and sends no model requests.
+The CLI can check a draft, explain it for a checkout and test hypothetical balances without
+sending model requests or changing real usage.
 
 ```powershell
-apx limit                       # IDs and balances for each budget
-apx routing show | Set-Content -Encoding utf8 original.txt
-Copy-Item original.txt routes.txt
-# Edit routes.txt, then check the draft before applying it.
-apx routing check routes.txt
-apx routing preview claude --rules routes.txt --account work --exhausted
-apx routing preview claude --rules routes.txt --print
-apx routing preview codex --rules routes.txt --project .
-apx routing preview codex --rules routes.txt --project-name "Client App" --exhausted --budget-left company=25
-apx routing apply routes.txt --if-current original.txt
+apx routing show | Set-Content -Encoding utf8 original.star
+Copy-Item original.star routes.star
+# Edit routes.star, then check both providers.
+apx routing check routes.star
+apx routing explain claude --rules routes.star --project .
+apx routing preview codex --rules routes.star --exhausted
+apx routing explain claude --rules routes.star --project-name "Client App" --exhausted --budget-left company=25
+apx routing apply routes.star --if-current original.star
 ```
 
-`--budget-left` simulates a dollar balance for one preview. Repeat it to test several budgets together.
-`--if-current` protects changes someone saved while you were editing.
-
-See the [rule reference](docs/details.md#routing-rules) and [six complete examples](docs/routing-examples.md)
-for API-first routing, project-specific accounts and reserving part of a shared budget. Clients that connect
-directly with a proxy token use API key order separately.
+See the [policy reference](docs/details.md#routing-rules) and [six complete examples](docs/routing-examples.md)
+for API-first routing, project-specific accounts and budgets, load balancing and spending reserves.
 
 ## The dashboard
 

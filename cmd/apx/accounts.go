@@ -17,7 +17,7 @@ import (
 	"github.com/sshh12/coding-agent-proxies/internal/plan"
 )
 
-const accountsUsage = `apx accounts                    list your Claude and Codex plans
+const accountsUsage = `apx accounts                    list your Claude and Codex subscriptions
 apx accounts detect             add every Claude and Codex login found in your home folder
 apx accounts add --tool claude|codex --id ID --name NAME --dir DIR [--aliases a,b]
 apx accounts rename ACCOUNT NAME [--aliases a,b]

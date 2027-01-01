@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sshh12/coding-agent-proxies/internal/routing"
 )
 
 func TestCreateImportResolve(t *testing.T) {
@@ -55,34 +57,6 @@ func TestValidationRejectsBadEdits(t *testing.T) {
 	}
 }
 
-func TestMigrateAccountAliases(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "keys.json")
-	const old = `{"version":2,"budgets":[{"id":"main","name":"Main"}],"current":{"claude":"work"},
-		"subscriptions":[
-			{"id":"work","tool":"claude","name":"Office","short":"Lab","dir":"a","aliases":["lab"]},
-			{"id":"codex","tool":"codex","name":"Personal","short":"Codex","dir":"b"},
-			{"id":"side","tool":"claude","name":"Side account","short":"Spare","dir":"c"}
-		]}`
-	if err := os.WriteFile(path, []byte(old), 0600); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		ks, err := Open(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		d := ks.Data()
-		for id, want := range map[string]string{"work": "lab,work", "codex": "codex", "side": "Spare,side"} {
-			if sub := d.Sub(id); sub == nil || strings.Join(sub.Aliases, ",") != want {
-				t.Fatalf("migrated %s: %+v", id, sub)
-			}
-		}
-		if b, err := os.ReadFile(path); err != nil || strings.Contains(string(b), `"short"`) || strings.Contains(string(b), `"current"`) {
-			t.Fatal("old field left on disk")
-		}
-	}
-}
-
 func TestHandEditReloadAndBrokenFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "keys.json")
 	ks, _ := Open(path)
@@ -101,41 +75,6 @@ func TestMaskAndFingerprint(t *testing.T) {
 	}
 	if Fingerprint("a") == Fingerprint("b") || len(Fingerprint("a")) != 8 {
 		t.Fatal("fingerprint")
-	}
-}
-
-// A version 1 file: the default profile's keys stay in use, on one budget with the old
-// limit. Everything else is kept, but can't start billing by itself.
-func TestUpgradeFromProfiles(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "keys.json")
-	old := `{"version": 1, "default_profile": "default", "admin_token": "capadm_0123456789abcdef",
-		"keys": [
-			{"id": "ant-old", "provider": "anthropic", "secret": "sk-ant-old"},
-			{"id": "ant-now", "provider": "anthropic", "secret": "sk-ant-now"},
-			{"id": "oai-now", "provider": "openai", "secret": "sk-proj-now"}],
-		"profiles": {"default": {"anthropic": "ant-now", "openai": "oai-now"}, "work": {"anthropic": "ant-old"}},
-		"projects": [{"path": "C:/x", "profile": "work"}],
-		"clients": [{"name": "local", "token": "cap_0123456789abcdef"}],
-		"limits": {"monthly_usd": 500}}`
-	os.WriteFile(path, []byte(old), 0o600)
-	for range 2 { // the second time it is already upgraded
-		ks, err := Open(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		d := ks.Data()
-		if len(d.Budgets) != 1 || *d.Budgets[0].MonthlyUSD != 500 || len(d.Keys) != 3 || d.AdminToken != "capadm_0123456789abcdef" {
-			t.Fatalf("upgraded: %+v", d)
-		}
-		if a, o := d.KeysFor(Anthropic), d.KeysFor(OpenAI); len(a) != 1 || a[0].ID != "ant-now" || len(o) != 1 || o[0].ID != "oai-now" {
-			t.Fatalf("keys in use: %+v %+v", a, o)
-		}
-		if k := d.Key("ant-old"); !k.Off || k.Secret != "sk-ant-old" || k.Budget != "main" {
-			t.Fatalf("unused key: %+v", k)
-		}
-	}
-	if b, _ := os.ReadFile(path + ".v1"); string(b) != old {
-		t.Fatal("the old file wasn't kept")
 	}
 }
 
@@ -173,30 +112,65 @@ func TestBudgetOf(t *testing.T) {
 	}
 }
 
-func TestMigrateRouting(t *testing.T) {
+func TestPolicyInstallAndIsolation(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "keys.json")
-	original := `{"version":2,"budgets":[{"id":"main","name":"Main"}],"routing":{"no_api_credits":true,"no_usage_credits":true},"current":{"claude":"work"}}`
-	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		ks, err := Open(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		d := ks.Data()
-		if d.Policy == nil || d.Version != 3 || strings.Contains(d.Rules, "  api_") || strings.Contains(d.Rules, "  usage_credits") {
-			t.Fatal("spending opt-out lost", d.Rules)
-		}
-		b, err := os.ReadFile(path)
-		if err != nil || strings.Contains(string(b), `"current"`) || strings.Contains(string(b), `"routing"`) {
-			t.Fatal("obsolete fields persisted")
-		}
-	}
-	if err := os.WriteFile(path, []byte(`{"version":3,"budgets":[{"id":"main"}]}`), 0600); err != nil {
+	raw := []byte(`{"version":3,"budgets":[{"id":"main","name":"Work","monthly_usd":100}],"routing_rules":"prior policy"}`)
+	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Open(path); err == nil {
-		t.Fatal("missing routing rules must not silently enable spending")
+		t.Fatal("overwrote unrecognized policy")
+	}
+	prev, names, err := RoutingSource(path)
+	if err != nil || prev != "prior policy" || len(names) != 1 || names[0].Name != "Work" || names[0].ID != "main" {
+		t.Fatal(prev, err)
+	}
+	if InstallPolicy(path, "stale", routing.Default) == nil || InstallPolicy(path, prev, "invalid") == nil {
+		t.Fatal("saved invalid policy")
+	}
+	if b, _ := os.ReadFile(path); string(b) != string(raw) {
+		t.Fatal("modified after failed apply")
+	}
+	if err := InstallPolicy(path, prev, routing.Default); err != nil {
+		t.Fatal(err)
+	}
+	ks, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := ks.Data()
+	*a.Budgets[0].MonthlyUSD = 0
+	b := ks.Data()
+	if a.Policy != b.Policy || *b.Budgets[0].MonthlyUSD != 100 || b.Budgets[0].Name != "Work" {
+		t.Fatal("invalid snapshot")
+	}
+}
+
+func TestBudgetNameReferenceProtectsPolicy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "keys.json")
+	previous, names, err := RoutingSource(path)
+	if err != nil || previous != routing.Default || len(names) != 1 {
+		t.Fatal(err, names)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("reading the starter policy wrote a config")
+	}
+	const prefix = "SHARED = budget_id(\"Main\")\n"
+	if err := InstallPolicy(path, previous, prefix+previous); err != nil {
+		t.Fatal(err)
+	}
+	ks, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.Update(func(d *Data) error { d.Budgets[0].Name = "Renamed"; return nil }); err == nil || !strings.Contains(err.Error(), "unknown budget name") {
+		t.Fatal(err)
+	}
+	if err := ks.Update(func(d *Data) error { d.Budgets = append(d.Budgets, Budget{ID: "second", Name: "MAIN"}); return nil }); err == nil || !strings.Contains(err.Error(), "ambiguous budget name") {
+		t.Fatal(err)
+	}
+	active, names, err := RoutingSource(path)
+	if err != nil || active != prefix+previous || len(names) != 1 || names[0].Name != "Main" {
+		t.Fatal(err, names)
 	}
 }

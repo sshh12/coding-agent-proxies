@@ -1,404 +1,285 @@
-// Package routing evaluates an ordered list of preferences over eligible
-// logins or payment sources. Rules can narrow eligibility, never grant it.
 package routing
 
 import (
-	"cmp"
 	"fmt"
-	"math"
-	"slices"
-	"strconv"
-	"strings"
-	"time"
-	"unicode"
-	"unicode/utf8"
+
+	"go.starlark.net/starlark"
 )
 
-const Default = `start
-  login by project, remaining if eligible(included) and not near_limit
-  login by project, remaining if eligible(included)
-  login by project if unknown
-  login by project if eligible(usage_credits)
-  login by project
-
-live
-  included unless near_limit
-  api_credit if tool = claude
-  api_budget
-  included
-  usage_credits unless handoff
-
-handoff
-  login by remaining if exhausted and not near_limit
-`
-
 const (
-	Start   = "start"
-	Live    = "live"
-	Handoff = "handoff"
-
-	Login    = "login"
 	Included = "included"
 	Credit   = "api_credit"
 	Budget   = "api_budget"
 	Extra    = "usage_credits"
 )
 
-// Candidate contains no credentials. Nil numbers mean no measurement.
-type Candidate struct {
-	Source, ID                   string
-	Account, Tool, Budget, Model string
-	Project                      string // dashboard project label
-	LastHere, Unknown, NearLimit bool
-	Eligible                     map[string]bool
-	Exhausted, Handoff           bool     // facts about the live session
-	Remaining, USD, Runway       *float64 // percent, dollars, seconds
-	PlanRemaining, PlanRunway    *float64 // pinned login in live and handoff
+// IDs are stable configuration identifiers, never tokens or login paths.
+type Subscription struct {
+	ID, Name                      string
+	Remaining                     *float64
+	Unknown, NearLimit, Exhausted bool
+	Eligible                      map[string]bool
 }
 
-type test func(Candidate) bool
-type rule struct {
-	source string
-	by     []string
-	match  test
+type Payment struct {
+	Source, Budget, Key string
+	USD, Remaining      *float64
 }
 
-// Policy is immutable after parsing, including across configuration reloads.
-type Policy struct {
-	stages        map[string][]rule
-	needsForecast bool
+type Forecast struct {
+	Hours          *float64
+	ActiveSessions int
 }
 
-func (p *Policy) NeedsForecast() bool { return p.needsForecast }
+type Request struct {
+	Tool, Provider, Mode, Project, Model string
+	Fast                                 bool
+	Forecast                             func(string) Forecast
+}
 
-// Order returns each candidate once, in first matching rule order. Stable
-// ties preserve API key order and the caller's deterministic login order.
-func (p *Policy) Order(stage string, candidates []Candidate) []Candidate {
-	var result []Candidate
-	used := make([]bool, len(candidates))
-	for _, r := range p.stages[stage] {
-		start := len(result)
-		for i, c := range candidates {
-			if !used[i] && c.Source == r.source && (r.match == nil || r.match(c)) {
-				used[i] = true
-				result = append(result, c)
-			}
-		}
-		if len(r.by) > 0 {
-			slices.SortStableFunc(result[start:], func(a, b Candidate) int {
-				for _, field := range r.by {
-					if n := cmp.Compare(b.rank(field), a.rank(field)); n != 0 {
-						return n
-					}
-				}
-				return 0
-			})
+// A record is an opaque, immutable capability. The interpreter can read
+// attributes but only the host can create a subscription or payment.
+type record struct {
+	kind, label string
+	fields      starlark.StringDict
+	forecast    func() Forecast
+}
+
+func (v *record) Type() string          { return v.kind }
+func (v *record) String() string        { return v.label }
+func (*record) Truth() starlark.Bool    { return starlark.True }
+func (v *record) Freeze()               { v.fields.Freeze() }
+func (v *record) Hash() (uint32, error) { return starlark.String(v.label).Hash() }
+func (v *record) AttrNames() []string {
+	names := v.fields.Keys()
+	if v.forecast != nil {
+		names = append(names, "active_sessions", "runway_hours")
+	}
+	return names
+}
+func (v *record) Attr(name string) (starlark.Value, error) {
+	if v.forecast != nil {
+		switch name {
+		case "active_sessions":
+			return starlark.MakeInt(v.forecast().ActiveSessions), nil
+		case "runway_hours":
+			return number(v.forecast().Hours), nil
 		}
 	}
-	return result
+	return v.fields[name], nil
 }
 
-func (c Candidate) rank(field string) float64 {
-	if field == "project" {
-		if c.LastHere {
-			return 1
-		}
-		return 0
+func number(x *float64) starlark.Value {
+	if x == nil {
+		return starlark.None
 	}
-	if v := c.number(field); v != nil {
-		return *v
-	}
-	return -1
+	return starlark.Float(*x)
 }
 
-func (c Candidate) number(field string) *float64 {
-	switch field {
-	case "plan_remaining":
-		return c.PlanRemaining
-	case "plan_runway":
-		return c.PlanRunway
-	case "remaining":
-		return c.Remaining
-	case "usd_left":
-		return c.USD
-	case "runway":
-		return c.Runway
-	}
-	return nil
+type evaluation struct {
+	policy  *Policy
+	request Request
+	thread  *starlark.Thread
+	Trace   []string
 }
 
-const MaxSize = 16 << 10
+func (p *Policy) Begin(r Request) *evaluation {
+	ev := &evaluation{policy: p, request: r, thread: newThread()}
+	if p.lines != nil {
+		ev.thread.SetLocal("evaluation", ev)
+		ev.trace("%s %s  provider=%s project=%q model=%q fast=%t", r.Tool, r.Mode, r.Provider, r.Project, r.Model, r.Fast)
+	}
+	return ev
+}
 
-// Keep quoted project names together. A # inside quotes is part of the
-// name. Quotes are literal delimiters, with no shell or variable expansion.
-func ruleWords(line string) ([]string, error) {
-	var words []string
-	for {
-		line = strings.TrimLeftFunc(line, unicode.IsSpace)
-		if line == "" || line[0] == '#' {
-			return words, nil
-		}
-		if line[0] == '"' {
-			end := strings.IndexByte(line[1:], '"')
-			if end < 0 {
-				return nil, fmt.Errorf("missing closing quote")
-			}
-			words = append(words, line[:end+2])
-			line = line[end+2:]
-			if next, n := utf8.DecodeRuneInString(line); n > 0 && next != '#' && !unicode.IsSpace(next) {
-				return nil, fmt.Errorf("expected a space after the closing quote")
-			}
-			continue
-		}
-		i := strings.IndexFunc(line, func(r rune) bool { return unicode.IsSpace(r) || r == '#' || r == '"' })
-		if i < 0 {
-			return append(words, line), nil
-		}
-		if line[i] == '"' {
-			return nil, fmt.Errorf("expected a space before the opening quote")
-		}
-		words, line = append(words, line[:i]), line[i:]
+func (ev *evaluation) trace(format string, args ...any) {
+	if ev.policy.lines == nil {
+		return
+	}
+	if len(ev.Trace) < maxTrace {
+		ev.Trace = append(ev.Trace, fmt.Sprintf(format, args...))
+	} else if len(ev.Trace) == maxTrace {
+		ev.Trace = append(ev.Trace, "Trace truncated")
 	}
 }
 
-// Parse accepts one section or rule per line. Comments and whitespace
-// survive round trips because the original source is stored separately.
-func Parse(text string) (*Policy, error) {
-	if len(text) > MaxSize {
-		return nil, fmt.Errorf("routing rules exceed %d bytes", MaxSize)
+func (ev *evaluation) metrics(id string, exhausted bool) func() Forecast {
+	return func() Forecast {
+		var f Forecast
+		if ev.request.Forecast != nil {
+			f = ev.request.Forecast(id)
+		}
+		if exhausted {
+			f.Hours = new(float64)
+		}
+		return f
 	}
-	p := &Policy{stages: map[string][]rule{}}
-	stage := ""
-	for i, line := range strings.Split(text, "\n") {
-		words, err := ruleWords(line)
-		if err != nil {
-			return nil, fmt.Errorf("line %d: %w", i+1, err)
-		}
-		if len(words) == 0 {
-			continue
-		}
-		switch strings.Join(words, " ") {
-		case Start, Live, Handoff:
-			stage = words[0]
-			if _, ok := p.stages[stage]; ok {
-				return nil, fmt.Errorf("line %d: duplicate %s section", i+1, stage)
-			}
-			p.stages[stage] = nil
-			continue
-		}
-		if stage == "" {
-			return nil, fmt.Errorf("line %d: expected start, live or handoff", i+1)
-		}
-		if stage == Handoff && len(words) == 1 && words[0] == "off" && len(p.stages[stage]) == 0 {
-			p.stages[stage] = []rule{{source: "off"}}
-			continue
-		}
-		if stage == Handoff && len(p.stages[stage]) > 0 && p.stages[stage][0].source == "off" {
-			return nil, fmt.Errorf("line %d: off must be the only handoff rule", i+1)
-		}
-		r, err := parseRule(stage, words)
-		if err != nil {
-			return nil, fmt.Errorf("line %d: %w", i+1, err)
-		}
-		p.needsForecast = p.needsForecast || slices.Contains(r.by, "runway") || slices.Contains(words, "runway") || slices.Contains(words, "plan_runway")
-		p.stages[stage] = append(p.stages[stage], r)
-	}
-	for _, stage := range []string{Start, Live, Handoff} {
-		if len(p.stages[stage]) == 0 {
-			return nil, fmt.Errorf("missing or empty %s section", stage)
-		}
-	}
-	return p, nil
 }
 
-func parseRule(stage string, words []string) (rule, error) {
-	r := rule{source: words[0]}
-	api := r.source == Credit || r.source == Budget
-	if stage == Live {
-		if !api && r.source != Included && r.source != Extra {
-			return r, fmt.Errorf("live accepts included, api_credit, api_budget or usage_credits")
-		}
-	} else if r.source != Login {
-		return r, fmt.Errorf("%s expects login", stage)
+func (ev *evaluation) subscription(s Subscription) *record {
+	var used starlark.Value = starlark.None
+	if s.Remaining != nil {
+		used = starlark.Float(100 - *s.Remaining)
 	}
-	words = words[1:]
-	if len(words) > 0 && words[0] == "by" {
-		if stage == Live && !api {
-			return r, fmt.Errorf("%s has one candidate, remove by", r.source)
+	eligible := starlark.NewBuiltin("eligible", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		var source string
+		if err := starlark.UnpackArgs("eligible", args, kwargs, "source", &source); err != nil {
+			return nil, err
 		}
-		end := 1
-		for end < len(words) && words[end] != "if" && words[end] != "unless" {
-			end++
-		}
-		for _, name := range strings.Split(strings.Join(words[1:end], " "), ",") {
-			field := strings.TrimSpace(name)
-			if !(field == "project" && stage == Start || field == "usd_left" && api || field == "remaining" || field == "runway") || slices.Contains(r.by, field) {
-				return r, fmt.Errorf("invalid sort field %q for %s", field, r.source)
-			}
-			r.by = append(r.by, field)
-		}
-		words = words[end:]
-	}
-	if len(words) == 0 {
-		return r, nil
-	}
-	if words[0] != "if" && words[0] != "unless" {
-		return r, fmt.Errorf("expected by, if or unless before %q", words[0])
-	}
-	unless := words[0] == "unless"
-	if unless && slices.Contains(words, "and") {
-		return r, fmt.Errorf("unless takes one test. Use if A and not B to combine tests")
-	}
-	var tests []test
-	for {
-		words = words[1:]
-		end := slices.Index(words, "and")
-		if end < 0 {
-			end = len(words)
-		}
-		w := words[:end]
-		negate := unless
-		if !unless && len(w) > 0 && w[0] == "not" {
-			negate, w = true, w[1:]
-		}
-		if len(w) > 0 && r.source == Extra && (w[0] == "remaining" || w[0] == "runway") {
-			return r, fmt.Errorf("usage_credits has no measured %s. Use plan_%s to check included usage", w[0], w[0])
-		}
-		check, err := condition(stage, api, w)
-		if err != nil {
-			return r, err
-		}
-		if negate {
-			// Missing measurements fail comparisons in either direction.
-			field := w[0]
-			numeric := slices.Contains([]string{"remaining", "plan_remaining", "usd_left", "runway", "plan_runway"}, field)
-			tests = append(tests, func(c Candidate) bool {
-				return (!numeric || c.number(field) != nil) && (field != "project" || c.Project != "") && !check(c)
-			})
-		} else {
-			tests = append(tests, check)
-		}
-		if end == len(words) {
-			break
-		}
-		words = words[end:]
-	}
-	r.match = func(c Candidate) bool {
-		for _, f := range tests {
-			if !f(c) {
-				return false
-			}
-		}
-		return true
-	}
-	return r, nil
-}
-
-func condition(stage string, api bool, w []string) (test, error) {
-	if len(w) == 1 {
-		if name, ok := strings.CutPrefix(w[0], "eligible("); ok && strings.HasSuffix(name, ")") {
-			source := strings.TrimSuffix(name, ")")
-			if !slices.Contains([]string{Included, Credit, Budget, Extra}, source) {
-				return nil, fmt.Errorf("unknown source %q", source)
-			}
-			return func(c Candidate) bool { return c.Eligible[source] }, nil
-		}
-		switch w[0] {
-		case "unknown":
-			if !api {
-				return func(c Candidate) bool { return c.Unknown }, nil
-			}
-		case "near_limit":
-			if !api {
-				return func(c Candidate) bool { return c.NearLimit }, nil
-			}
-		case "exhausted":
-			if stage != Start {
-				return func(c Candidate) bool { return c.Exhausted }, nil
-			}
-		case "handoff":
-			if stage == Live {
-				return func(c Candidate) bool { return c.Handoff }, nil
-			}
-		}
-	}
-	if len(w) != 3 {
-		return nil, fmt.Errorf("invalid %s condition %q", stage, strings.Join(w, " "))
-	}
-	field, op, value := w[0], w[1], w[2]
-	if field == "project" {
-		if strings.HasPrefix(value, "\"") {
-			value = value[1 : len(value)-1]
-		}
-		if op != "=" || value == "" || strings.ContainsAny(value, "/\\") {
-			return nil, fmt.Errorf("use project = \"name\" with the name from the Usage chart")
-		}
-		return func(c Candidate) bool { return c.Project == value }, nil
-	}
-	if strings.HasPrefix(value, "\"") {
-		return nil, fmt.Errorf("only project names take quotes")
-	}
-	if field == "model" || field == "account" || field == "tool" || (field == "budget" || field == "key") && api {
-		if op != "=" {
-			return nil, fmt.Errorf("use = for %s", field)
-		}
-		if field == "tool" && value != "claude" && value != "codex" {
-			return nil, fmt.Errorf("unknown tool %q", value)
-		}
-		return func(c Candidate) bool {
-			switch field {
-			case "model":
-				return c.Model == value
-			case "account":
-				return c.Account == value
-			case "key":
-				return c.ID == value
-			case "tool":
-				return c.Tool == value
-			default:
-				return c.Budget == value
-			}
-		}, nil
-	}
-	var n float64
-	var err error
-	switch {
-	case field == "runway" || field == "plan_runway" && stage != Start:
-		var d time.Duration
-		d, err = time.ParseDuration(value)
-		n = d.Seconds()
-	case (field == "remaining" || field == "plan_remaining" && stage != Start) && strings.HasSuffix(value, "%"):
-		n, err = strconv.ParseFloat(strings.TrimSuffix(value, "%"), 64)
-		if n > 100 {
-			return nil, fmt.Errorf("remaining cannot exceed 100%%")
-		}
-	case field == "usd_left" && api:
-		n, err = strconv.ParseFloat(value, 64)
-	default:
-		return nil, fmt.Errorf("invalid comparison %q (try remaining >= 10%% or runway > 2h)", strings.Join(w, " "))
-	}
-	if err != nil || n < 0 || math.IsNaN(n) || math.IsInf(n, 0) {
-		return nil, fmt.Errorf("invalid %s value %q", field, value)
-	}
-	if !slices.Contains([]string{"<", "<=", "=", ">=", ">"}, op) {
-		return nil, fmt.Errorf("unknown comparison %q", op)
-	}
-	return func(c Candidate) bool {
-		v := c.number(field)
-		if v == nil {
-			return false
-		}
-		switch op {
-		case "<":
-			return *v < n
-		case "<=":
-			return *v <= n
-		case "=":
-			return *v == n
-		case ">=":
-			return *v >= n
+		switch source {
+		case Included, Credit, Budget, Extra:
+			return starlark.Bool(s.Eligible[source]), nil
 		default:
-			return *v > n
+			return nil, fmt.Errorf("unknown funding source %q", source)
 		}
-	}, nil
+	})
+	return &record{kind: "subscription", label: s.ID, forecast: ev.metrics("sub:"+s.ID, s.Exhausted), fields: starlark.StringDict{
+		"id": starlark.String(s.ID), "name": starlark.String(s.Name),
+		"remaining": number(s.Remaining), "used": used, "unknown": starlark.Bool(s.Unknown),
+		"near_limit": starlark.Bool(s.NearLimit), "exhausted": starlark.Bool(s.Exhausted), "eligible": eligible,
+	}}
+}
+
+func (ev *evaluation) call(fn *starlark.Function, fields starlark.StringDict) (starlark.Value, error) {
+	r := ev.request
+	fields["tool"] = starlark.String(r.Tool)
+	fields["provider"] = starlark.String(r.Provider)
+	fields["mode"] = starlark.String(r.Mode)
+	fields["project"] = starlark.String(r.Project)
+	fields["model"] = starlark.String(r.Model)
+	fields["fast"] = starlark.Bool(r.Fast)
+	ctx := &record{kind: "context", label: "ctx", fields: fields}
+	ctx.Freeze()
+	result, err := starlark.Call(ev.thread, fn, starlark.Tuple{ctx}, nil)
+	if err != nil {
+		return nil, evalError(err)
+	}
+	return result, nil
+}
+
+func (ev *evaluation) Start(subs []Subscription, last string) (string, error) {
+	fields := starlark.StringDict{"subscription_last_here": starlark.None}
+	choices := make([]starlark.Value, len(subs))
+	for i, s := range subs {
+		choices[i] = ev.subscription(s)
+		if s.ID == last {
+			fields["subscription_last_here"] = choices[i]
+		}
+	}
+	fields["subscriptions"] = starlark.NewList(choices)
+	return ev.choose(ev.policy.start, fields, choices, subs)
+}
+
+func (ev *evaluation) OfferOnExit(active Subscription, others []Subscription) (string, error) {
+	choices := make([]starlark.Value, len(others))
+	for i, s := range others {
+		choices[i] = ev.subscription(s)
+	}
+	fields := starlark.StringDict{"subscription": ev.subscription(active), "alternative_subscriptions": starlark.NewList(choices)}
+	return ev.choose(ev.policy.offerOnExit, fields, choices, others)
+}
+
+func (ev *evaluation) choose(fn *starlark.Function, fields starlark.StringDict, choices []starlark.Value, subs []Subscription) (string, error) {
+	v, err := ev.call(fn, fields)
+	if err != nil {
+		return "", err
+	}
+	if v == starlark.None {
+		if ev.policy.lines != nil {
+			ev.trace("%s -> None", fn.Name())
+		}
+		return "", nil
+	}
+	for i, c := range choices {
+		if v == c {
+			if ev.policy.lines != nil {
+				ev.trace("%s -> %s", fn.Name(), subs[i].ID)
+			}
+			return subs[i].ID, nil
+		}
+	}
+	return "", fmt.Errorf("%s must return an offered subscription or None, got %s", fn.Name(), v.Type())
+}
+
+// Live returns indices into the host's eligible list. Membership uses object
+// identity, so a script cannot invent a key or change the active credential.
+func (ev *evaluation) Live(active Subscription, offer *Subscription, choices []Payment) ([]int, error) {
+	fields := starlark.StringDict{"subscription": ev.subscription(active), "exit_subscription": starlark.None}
+	if offer != nil {
+		fields["exit_subscription"] = ev.subscription(*offer)
+	}
+	var included, credits, budgets, extra []starlark.Value
+	index := make(map[*record]int, len(choices))
+	for i, c := range choices {
+		v := &record{kind: "payment", label: c.Source, fields: starlark.StringDict{"source": starlark.String(c.Source)}}
+		if c.Budget != "" {
+			v.label = c.Budget + "/" + c.Key
+			v.fields["id"] = starlark.String(c.Budget)
+			v.fields["key_id"] = starlark.String(c.Key)
+			v.fields["usd_left"] = number(c.USD)
+			v.fields["remaining"] = number(c.Remaining)
+			v.forecast = ev.metrics("budget:"+c.Budget, false)
+		}
+		index[v] = i
+		switch c.Source {
+		case Included:
+			included = append(included, v)
+		case Credit:
+			credits = append(credits, v)
+		case Budget:
+			budgets = append(budgets, v)
+		case Extra:
+			extra = append(extra, v)
+		}
+	}
+	fields["included"] = starlark.NewList(included)
+	fields["api_credits"] = starlark.NewList(credits)
+	fields["api_budgets"] = starlark.NewList(budgets)
+	fields["usage_credits"] = starlark.NewList(extra)
+	fields["budget"] = starlark.NewBuiltin("budget", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		var id string
+		if err := starlark.UnpackArgs("budget", args, kwargs, "id", &id); err != nil {
+			return nil, err
+		}
+		for _, v := range budgets {
+			if v.(*record).fields["id"] == starlark.String(id) {
+				return v, nil
+			}
+		}
+		return starlark.None, nil
+	})
+	v, err := ev.call(ev.policy.live, fields)
+	if err != nil {
+		return nil, err
+	}
+	list, ok := v.(*starlark.List)
+	if !ok {
+		return nil, fmt.Errorf("live must return a list of eligible payment sources, got %s", v.Type())
+	}
+	order := make([]int, 0, len(choices))
+	for i := 0; i < list.Len(); i++ {
+		item, _ := list.Index(i).(*record)
+		j, ok := index[item]
+		if !ok {
+			return nil, fmt.Errorf("live returned an invalid payment source at index %d", i)
+		}
+		if j >= 0 {
+			order = append(order, j)
+			index[item] = -1
+		}
+	}
+	if ev.policy.lines != nil {
+		for i, j := range order {
+			c := choices[j]
+			if c.Budget == "" {
+				ev.trace("live[%d] -> %s", i, c.Source)
+			} else {
+				ev.trace("live[%d] -> %s  budget=%s key=%s usd_left=%s", i, c.Source, c.Budget, c.Key, number(c.USD))
+			}
+		}
+		if len(order) == 0 {
+			ev.trace("live -> stop")
+		}
+	}
+	return order, nil
 }

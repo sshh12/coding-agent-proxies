@@ -20,8 +20,8 @@ import (
 	"github.com/sshh12/coding-agent-proxies/internal/server"
 )
 
-// The launcher selects a login once, before starting the CLI. A handoff
-// copies the conversation only after exit and explicit confirmation.
+// The launcher picks a login before starting the CLI. It copies a conversation
+// to the subscription offered by offer_on_exit only after confirmation.
 type autoTool struct {
 	tool, command, bin, binEnv, homeEnv string
 	subcommands                         map[string]bool // run as they are, on the chosen account
@@ -114,7 +114,12 @@ func runAuto(t autoTool, args []string) int {
 	}
 	interactive := isTerminal(os.Stdin) && isTerminal(os.Stdout) && isTerminal(os.Stderr) && !printMode(t, args)
 
-	s.once = printsAnswer(t, args)
+	s.mode = "interactive"
+	if printsAnswer(t, args) {
+		s.mode = "print"
+	} else if t.tool == keystore.ToolCodex && printMode(t, args) {
+		s.mode = "exec"
+	}
 
 	s.model, _ = takeFlag(args, "--model")
 	if t.tool == keystore.ToolCodex {
@@ -147,7 +152,7 @@ func runAuto(t autoTool, args []string) int {
 	if err := os.MkdirAll(sub.Dir, 0o700); err != nil {
 		return fail("%v", err)
 	}
-	// Copy between login directories only by explicit request or confirmed handoff.
+	// Copy between login directories only by explicit request or confirmed switch on exit.
 	if want != "" {
 		if id != "" {
 			bringSession(t, subs, sub, id)
@@ -159,7 +164,7 @@ func runAuto(t autoTool, args []string) int {
 	for {
 		checkSetup(t, sub)
 		announce(sub, in)
-		l := proxy.Launch{Token: s.target.Token, Run: s.runID, Cwd: s.cwd, Client: clientName(t), Sub: sub.ID, Ask: interactive}
+		l := proxy.Launch{Mode: s.mode, Token: s.target.Token, Run: s.runID, Cwd: s.cwd, Client: clientName(t), Sub: sub.ID, Ask: interactive}
 		cmdArgs, env := t.launch(s, sub, l, args)
 		env = append(append(env, homeVar(t, sub)...), noProxy()...)
 		stop := keepServer(s.target, 2*time.Second)
@@ -287,9 +292,7 @@ func autoInfo(s *session, sub keystore.Subscription, run string) (server.AutoInf
 	if s.resume && sub.ID == "" {
 		q.Set("resume", "1")
 	}
-	if s.once {
-		q.Set("once", "1")
-	}
+	q.Set("mode", s.mode)
 	err := getJSON(s.target, "/api/auto?"+q.Encode(), &in)
 	if err == nil && (in.Account == "" || sub.ID != "" && sub.ID != in.Account) {
 		err = errors.New("the proxy did not confirm the selected account")
@@ -332,7 +335,7 @@ func checkSetup(t autoTool, sub keystore.Subscription) {
 	case errors.Is(err, plan.ErrNoLogin):
 		warn("%s isn't signed in yet. Sign in when %s asks", sub.Name, t.bin)
 	case errors.Is(err, plan.ErrAPIKey):
-		warn("%s is signed in with an API key instead of a plan, so everything is billed to that key", sub.Name)
+		warn("%s is signed in with an API key instead of a subscription, so everything is billed to that key", sub.Name)
 	}
 	if t.tool != keystore.ToolClaude {
 		return
@@ -354,7 +357,7 @@ func checkSetup(t autoTool, sub keystore.Subscription) {
 		}
 	}
 	if st.Helper != "" {
-		warn("%s sets apiKeyHelper, so your plan won't be used", filepath.Join(sub.Dir, "settings.json"))
+		warn("%s sets apiKeyHelper, so your subscription won't be used", filepath.Join(sub.Dir, "settings.json"))
 	}
 }
 

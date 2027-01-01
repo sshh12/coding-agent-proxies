@@ -39,16 +39,20 @@ func Resolve() (Target, error) {
 		}
 		return Target{BaseURL: strings.TrimRight(u, "/"), Token: tok}, nil
 	}
-	addr := os.Getenv("CAP_ADDR")
-	if addr == "" {
-		addr = server.DefaultAddr
-	}
 	ks, err := keystore.Open(paths.KeysFile())
 	if err != nil {
 		return Target{}, err
 	}
 	d := ks.Data()
-	return Target{BaseURL: "http://" + addr, Token: d.Clients[0].Token, Local: true}, nil
+	return Target{BaseURL: LocalBaseURL(), Token: d.Clients[0].Token, Local: true}, nil
+}
+
+func LocalBaseURL() string {
+	addr := os.Getenv("CAP_ADDR")
+	if addr == "" {
+		addr = server.DefaultAddr
+	}
+	return "http://" + addr
 }
 
 var httpc = &http.Client{Timeout: 5 * time.Second}
@@ -243,7 +247,7 @@ type session struct {
 	runID    string
 	cwd      string
 	model    string
-	once     bool // `claude -p`
+	mode     string
 	resume   bool // continuing without an explicit conversation ID
 }
 

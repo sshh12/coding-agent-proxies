@@ -143,7 +143,7 @@ type autoEnv struct {
 	p *provider
 }
 
-func setupAuto(t *testing.T) *autoEnv {
+func setupAuto(t testing.TB) *autoEnv {
 	t.Helper()
 	t.Setenv("CAP_HOME", t.TempDir())
 	p := &provider{}

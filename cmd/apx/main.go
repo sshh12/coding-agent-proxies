@@ -63,8 +63,8 @@ See usage
   apx summary [--json]         this month's spend on API keys, by program
 
 Accounts, keys and budget
-  apx accounts                 list your plans (detect | add | rename | remove)
-  apx routing [show | check FILE | apply FILE | preview TOOL]    manage routing rules
+  apx accounts                 list subscriptions (detect | add | rename | remove)
+  apx routing [show | default | check FILE | apply FILE | preview TOOL | explain TOOL]    manage routing rules
   apx keys list | import <file.env> | test [key-id]
   apx limit [show] [--json] | set AMOUNT [BUDGET] | off [BUDGET]   monthly API budgets. Applies at once
 
@@ -280,7 +280,7 @@ func cmdUsage(args []string) int {
 	period := fs.String("period", "day", "day | week | month | quarter | year")
 	by := fs.String("by", "model", "model | key | project | client | provider | billing")
 	n := fs.Int("n", 0, "number of periods (default 14 days / 8 weeks / 6 months / 4 quarters / 3 years)")
-	all := fs.Bool("all", false, "also your plans (their usage at API prices) and other API keys")
+	all := fs.Bool("all", false, "also your subscriptions (their usage at API prices) and other API keys")
 	keyArg := fs.String("key", "", "only this key (id, label, or fingerprint; retired keys too)")
 	asJSON := fs.Bool("json", false, "machine-readable output")
 	fs.Parse(args)
@@ -530,7 +530,7 @@ func cmdPricing(args []string) int {
 		}
 		found := false
 		if args[1] == store.CodexAutoReview {
-			fmt.Println("codex-auto-review costs $0 with a ChatGPT login and does not count toward plan limits.")
+			fmt.Println("codex-auto-review costs $0 with a ChatGPT login and does not count toward subscription limits.")
 			found = true
 		}
 		for _, prov := range []string{"anthropic", "openai"} {

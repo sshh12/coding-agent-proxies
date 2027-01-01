@@ -91,7 +91,7 @@ func TestCreditOnlyPaysForWhatItCovers(t *testing.T) {
 		t.Errorf("own token: %d %d %d", a, b, c)
 	}
 	e.p.take()
-	for _, once := range []string{"", "&once=1"} {
+	for _, once := range []string{"", "&mode=print"} {
 		var in AutoInfo
 		resp := e.do(t, "GET", "/api/auto?sub=alt"+once, map[string]string{"Authorization": "Bearer " + e.clientTok}, "")
 		_ = json.NewDecoder(resp.Body).Decode(&in)

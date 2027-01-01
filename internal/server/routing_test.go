@@ -47,15 +47,24 @@ func TestProjectBillingAndEarlyCutover(t *testing.T) {
 	if err := e.srv.keys.Update(func(d *keystore.Data) error {
 		d.Budgets = append(d.Budgets, keystore.Budget{ID: "client", Name: "Client"})
 		d.Keys = append(d.Keys, keystore.Key{ID: "secondary", Provider: keystore.Anthropic, Budget: "client", Secret: "sk-ant-api03-secondary"}, keystore.Key{ID: "chosen", Provider: keystore.Anthropic, Budget: "client", Secret: "sk-ant-api03-grant"})
-		d.Rules = `start
-  login if project = "client #1 and co" and account = alt  # project names use chart labels
-  login if account = claude
-live
-  api_budget if project = "client #1 and co" and budget = client and key = chosen and plan_remaining <= 5%
-  included
-  api_budget if project = unrelated and budget = main
-handoff
-  login if project = "client #1 and co" and account = claude and plan_remaining <= 5%
+		d.Rules = `def start(ctx):
+    account = "alt" if ctx.project == "client #1 and co" else "claude"
+    return [s for s in ctx.subscriptions if s.id == account][0]
+
+def live(ctx):
+    preferred = []
+    fallback = []
+    if ctx.project == "client #1 and co" and ctx.subscription.remaining <= 5:
+        preferred = [b for b in ctx.api_budgets if b.id == "client" and b.key_id == "chosen"]
+    if ctx.project == "unrelated":
+        fallback = [b for b in ctx.api_budgets if b.id == "main"]
+    return preferred + ctx.included + fallback
+
+def offer_on_exit(ctx):
+    if ctx.subscription.remaining <= 5 and ctx.project == "client #1 and co":
+        for s in ctx.alternative_subscriptions:
+            if s.id == "claude":
+                return s
 `
 		return nil
 	}); err != nil {
@@ -112,10 +121,16 @@ handoff
 	}
 }
 
+func livePolicy(expression string) string {
+	return `def start(ctx): return ctx.subscriptions[0]
+def offer_on_exit(ctx): return None
+def live(ctx): return ` + expression
+}
+
 func TestEncodingCannotBypassLiveRules(t *testing.T) {
 	e := setupAuto(t)
 	if err := e.srv.keys.Update(func(d *keystore.Data) error {
-		d.Rules = "start\n login\nlive\n api_budget\nhandoff\n off"
+		d.Rules = livePolicy("ctx.api_budgets")
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -145,14 +160,14 @@ func TestThrottleAcrossMultipleKeys(t *testing.T) {
 	}
 }
 
-func TestHandoffThresholdIsAPreference(t *testing.T) {
+func TestOfferOnExitThresholdIsAPreference(t *testing.T) {
 	e := setupAuto(t)
 	e.srv.plans.Apply("alt", full(false, 100))
 	e.srv.plans.Apply("claude", full(true, 99))
 	if got := e.preview(t, "sub=alt", ""); got.Other != "" {
 		t.Fatal(got)
 	}
-	custom := strings.Replace(routing.Default, "exhausted and not near_limit", "exhausted", 1)
+	custom := strings.Replace(routing.Default, "ctx.alternative_subscriptions if not s.near_limit]", "ctx.alternative_subscriptions]", 1)
 	if got := e.preview(t, "sub=alt", custom); got.Other != "claude" {
 		t.Fatal(got)
 	}
@@ -184,7 +199,7 @@ func TestStartProjectAndOverride(t *testing.T) {
 	if err := e.srv.db.Insert(t.Context(), rec, other, failed, streamError); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.preview(t, start, ""); got.Account != "alt" || got.ProjectAccount != "alt" {
+	if got := e.preview(t, start, ""); got.Account != "alt" || got.SubscriptionLastHere != "alt" {
 		t.Fatal(got)
 	}
 	e.srv.plans.Apply("alt", full(true, 100))
@@ -204,7 +219,7 @@ func TestStartProjectAndOverride(t *testing.T) {
 	}
 	e.srv.plans.Apply("alt", full(false, 5))
 	e.srv.plans.Apply("claude", plan.Reading{Start: time.Now(), Windows: []plan.Window{{ID: "model:fable", Match: "fable", Used: 100, Reset: now.Add(time.Hour)}}})
-	if got := e.preview(t, start+"&model=opus", ""); got.Account != "claude" || got.ProjectAccount != "claude" {
+	if got := e.preview(t, start+"&model=opus", ""); got.Account != "claude" || got.SubscriptionLastHere != "claude" {
 		t.Fatal(got)
 	}
 	if got := e.preview(t, start+"&model=fable", ""); got.Account != "alt" {
@@ -266,9 +281,9 @@ func TestLiveClaudeMonthlyRollover(t *testing.T) {
 	}
 	e.p.key = []reply{stream(claudeOK), stream(claudeOK)}
 	if st, _, _ := e.claude(t, opusBody, "User-Agent", inTerminal); st != 200 || by(e.p.take()) != "key" {
-		t.Fatal("exhausted plan did not use the renewed budget")
+		t.Fatal("exhausted subscription did not use the renewed budget")
 	}
-	// If the plan runs out after midnight, the same turn continues on the API.
+	// If the subscription runs out after midnight, the same turn continues on the API.
 	e.srv.plans.Apply("alt", full(false, 97))
 	e.p.plan = []reply{weekGone()}
 	if st, _, _ := e.claude(t, opusBody, "User-Agent", inTerminal); st != 200 || by(e.p.take()) != "plan,key" {
@@ -301,8 +316,8 @@ func TestStartAvoidsPaidBoundary(t *testing.T) {
 			e.srv.plans.Apply("alt", full(true, 99))
 			e.srv.plans.Apply(tool, full(true, 20))
 			query := "tool=" + tool + "&cwd=" + url.QueryEscape(dir)
-			if got := e.preview(t, query, ""); got.ProjectAccount != "alt" || got.Account != tool || got.Payments[0] != "included usage" {
-				t.Fatal("skipped safe plan", got)
+			if got := e.preview(t, query, ""); got.SubscriptionLastHere != "alt" || got.Account != tool || got.Payments[0] != "included usage" {
+				t.Fatal("skipped safe subscription", got)
 			}
 			if got := e.preview(t, query+"&sub=alt", ""); got.Account != "alt" || got.Payments[0] != "Team API budget" {
 				t.Fatal("override ignored", got)
@@ -317,10 +332,10 @@ func TestStartAvoidsPaidBoundary(t *testing.T) {
 				t.Fatal(err)
 			}
 			if got := e.preview(t, query, ""); got.Account != tool || got.Other != "" {
-				t.Fatal("selected a stale plan", got)
+				t.Fatal("selected a stale subscription", got)
 			}
 			if got := e.preview(t, query+"&sub="+tool, ""); got.Other != "" {
-				t.Fatal("offered a stale plan", got)
+				t.Fatal("offered a stale subscription", got)
 			}
 		})
 	}
@@ -328,13 +343,13 @@ func TestStartAvoidsPaidBoundary(t *testing.T) {
 
 func TestThrottleReevaluatesEligibility(t *testing.T) {
 	for _, c := range []struct{ live, want string }{
-		{"included\n api_budget unless eligible(included)", "plan,key"},
-		{"api_budget\n included unless eligible(api_budget)", "key,plan"},
+		{`ctx.included if ctx.subscription.eligible("included") else ctx.api_budgets`, "plan,key"},
+		{`ctx.api_budgets if ctx.subscription.eligible("api_budget") else ctx.included`, "key,plan"},
 	} {
 		e := setupAuto(t)
 		e.srv.plans.Apply("alt", full(false, 20))
 		if err := e.srv.keys.Update(func(d *keystore.Data) error {
-			d.Rules = "start\n login\nlive\n " + c.live + "\nhandoff\n off"
+			d.Rules = livePolicy(c.live)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -396,11 +411,11 @@ func TestProviderEligibilityAndCreditFirst(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	draft := "start\n login\nlive\n api_budget if eligible(api_credit)\n api_credit\nhandoff\n off"
+	draft := livePolicy(`ctx.api_budgets + ctx.api_credits if ctx.subscription.eligible("api_credit") else []`)
 	for _, c := range []struct{ query, rules, want string }{
-		{"sub=alt&once=1", "", "Grant API credit,Team API budget,paid usage credits"},
+		{"sub=alt&mode=print", "", "Grant API credit,Team API budget,paid usage credits"},
 		{"sub=alt", "", "Team API budget,paid usage credits"},
-		{"sub=alt&once=1", draft, "Team API budget,Grant API credit"},
+		{"sub=alt&mode=print", draft, "Team API budget,Grant API credit"},
 		{"sub=alt", draft, ""},
 		{"tool=codex", draft, ""},
 		{"tool=codex", "", ""},
@@ -430,22 +445,18 @@ func TestAPIThenSubscription(t *testing.T) {
 		amount := 100.0
 		d.Budgets = append(d.Budgets, keystore.Budget{ID: "grant", Name: "Grant", MonthlyUSD: &amount, Credit: &keystore.Credit{Expires: time.Now().Add(24 * time.Hour)}})
 		d.Keys = append(d.Keys, keystore.Key{ID: "grant", Provider: keystore.Anthropic, Budget: "grant", Secret: "sk-ant-api03-grant"})
-		d.Rules = `start
-  login by remaining
-live
-  api_credit if tool = claude
-  api_budget
-  included
-  usage_credits unless handoff
-handoff
-  login by remaining if exhausted
+		d.Rules = `def start(ctx): return max(ctx.subscriptions, key = lambda s: s.remaining)
+def live(ctx): return ctx.api_credits + ctx.api_budgets + ctx.included + ctx.usage_credits
+def offer_on_exit(ctx):
+    if ctx.subscription.exhausted and ctx.alternative_subscriptions:
+        return max(ctx.alternative_subscriptions, key = lambda s: s.remaining)
 `
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ query, want string }{
-		{"sub=alt&once=1", "Grant API credit,Team API budget,included usage"},
+		{"sub=alt&mode=print", "Grant API credit,Team API budget,included usage"},
 		{"sub=alt", "Team API budget,included usage"},
 		{"tool=codex", "Team API budget,included usage"},
 	} {
@@ -453,9 +464,9 @@ handoff
 			t.Fatal(tc, got)
 		}
 	}
-	// A monthly grant can also outrank the plan while ordinary API usage stays last.
-	draft := strings.Replace(e.srv.keys.Data().Rules, "  api_budget\n  included", "  included\n  api_budget", 1)
-	if got := e.preview(t, "sub=alt&once=1", draft); strings.Join(got.Payments, ",") != "Grant API credit,included usage,Team API budget" {
+	// A monthly grant can also outrank the subscription while ordinary API usage stays last.
+	draft := strings.Replace(e.srv.keys.Data().Rules, "ctx.api_budgets + ctx.included", "ctx.included + ctx.api_budgets", 1)
+	if got := e.preview(t, "sub=alt&mode=print", draft); strings.Join(got.Payments, ",") != "Grant API credit,included usage,Team API budget" {
 		t.Fatal(got)
 	}
 	// A healthy subscription is still available on the same request if API funding fails.
@@ -483,14 +494,15 @@ func TestRoutingEditsAndLivePolicy(t *testing.T) {
 	e := setupAuto(t)
 	e.srv.plans.Apply("alt", full(false, 30))
 	e.srv.plans.Apply("claude", full(false, 40))
-	source := `start
- login if account = claude
- login if tool = codex
-live
- api_budget if tool = claude and model = claude-opus-5-5
- included if tool = codex
-handoff
- login if plan_remaining < 75%
+	source := `def start(ctx):
+    return [s for s in ctx.subscriptions if s.id == "claude" or ctx.tool == "codex"][0]
+def live(ctx):
+    if ctx.tool == "codex":
+        return ctx.included
+    return ctx.api_budgets if ctx.model == "claude-opus-5-5" else []
+def offer_on_exit(ctx):
+    if ctx.subscription.remaining != None and ctx.subscription.remaining < 75 and ctx.alternative_subscriptions:
+        return ctx.alternative_subscriptions[0]
 `
 	if in := e.preview(t, "tool=claude", source); in.Account != "claude" || len(in.Payments) != 0 {
 		t.Fatal(in)
@@ -529,9 +541,6 @@ handoff
 	if got := e.preview(t, "tool=codex", ""); len(got.Payments) != 1 || got.Payments[0] != "included usage" {
 		t.Fatal(got)
 	}
-	if st := e.admin(t, "POST", "/api/routing", `{"current":{"claude":"alt"}}`, nil); st != 400 {
-		t.Fatal("accepted obsolete field")
-	}
 	if st := e.admin(t, "GET", "/api/auto?tool=codex&sub=alt", "", nil); st != 404 {
 		t.Fatal("accepted mismatched override")
 	}
@@ -551,14 +560,18 @@ func TestRoutingRunway(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	draft := `start
- login by runway if runway > 4h
- login by remaining
-live
- api_budget if plan_runway < 4h
- included
-handoff
- login if plan_runway < 4h
+	draft := `def start(ctx):
+    long = [s for s in ctx.subscriptions if s.runway_hours != None and s.runway_hours > 4]
+    if long:
+        return max(long, key = lambda s: s.runway_hours)
+    return max(ctx.subscriptions, key = lambda s: s.remaining)
+def live(ctx):
+    if ctx.subscription.runway_hours < 4:
+        return ctx.api_budgets + ctx.included
+    return ctx.included
+def offer_on_exit(ctx):
+    if ctx.subscription.runway_hours < 4 and ctx.alternative_subscriptions:
+        return ctx.alternative_subscriptions[0]
 `
 	if in := e.preview(t, "tool=claude", draft); in.Account != "claude" || in.Other != "" {
 		t.Fatal(in)
@@ -585,14 +598,15 @@ func TestPreviewBudgetBalances(t *testing.T) {
 	e.srv.limits.Observe(now, fp, amount+2)
 	e.srv.forecasts.at = now
 	e.srv.forecasts.rates = map[string]float64{"budget:main": 500}
-	rules := `start
- login if eligible(api_budget) and account = alt
- login if account = claude
-live
- api_credit if usd_left >= 10
- api_budget if remaining >= 50% and usd_left >= 1000 and runway >= 2h
-handoff
- off
+	rules := `def start(ctx):
+    if ctx.subscriptions[0].eligible("api_budget"):
+        return ctx.subscriptions[0]
+    return ctx.subscriptions[1]
+def live(ctx):
+    credit = [b for b in ctx.api_credits if b.usd_left >= 10]
+    budgets = [b for b in ctx.api_budgets if b.remaining >= 50 and b.usd_left >= 1000 and b.runway_hours >= 2]
+    return credit + budgets
+def offer_on_exit(ctx): return None
 `
 	const path = "/api/routing/preview?tool=claude&exhausted=1"
 	preview := func(query string, left, credit float64, wantSub, wantPay string) {
@@ -606,9 +620,9 @@ handoff
 		}
 	}
 	preview("", 1000, 11, "alt", "Team API budget")
-	preview("&once=1", 1000, 11, "alt", "Grant API credit,Team API budget")
-	preview("&once=1", 999.99, 10.99, "alt", "")
-	preview("&once=1", 0, 11, "claude", "Grant API credit")
+	preview("&mode=print", 1000, 11, "alt", "Grant API credit,Team API budget")
+	preview("&mode=print", 999.99, 10.99, "alt", "")
+	preview("&mode=print", 0, 11, "claude", "Grant API credit")
 	e.srv.plans.BlockKey(fp, "paused", time.Minute)
 	preview("", 2000, 0, "claude", "")
 	e.srv.plans.KeyWorked(fp)
@@ -619,12 +633,12 @@ handoff
 		t.Fatal("preview changed live state or sent a request", st)
 	}
 	for _, value := range []string{`{"main":2001}`, `{"main":-1}`, `{"main":null}`, `{"missing":1}`, `{"other":50}`} {
-		body := `{"rules":"start\n login\nlive\n included\nhandoff\n off","budget_left":` + value + "}"
+		body := `{"rules":"def start(ctx): return None\ndef live(ctx): return ctx.included\ndef offer_on_exit(ctx): return None","budget_left":` + value + "}"
 		if st := e.admin(t, "POST", path, body, nil); st != 400 {
 			t.Fatal("invalid simulated balance accepted", value, st)
 		}
 	}
-	if st := e.admin(t, "POST", "/api/routing", `{"rules":"start\n login\nlive\n included\nhandoff\n off","budget_left":{"main":99}}`, nil); st != 400 {
+	if st := e.admin(t, "POST", "/api/routing", `{"rules":"def start(ctx): return None\ndef live(ctx): return ctx.included\ndef offer_on_exit(ctx): return None","budget_left":{"main":99}}`, nil); st != 400 {
 		t.Fatal("save accepted preview settings")
 	}
 }
@@ -633,7 +647,7 @@ func TestSpentRunwayAndFastExit(t *testing.T) {
 	e := setupAuto(t)
 	e.srv.plans.Apply("alt", full(false, 100))
 	e.srv.plans.Apply("claude", full(false, 20))
-	draft := strings.Replace(routing.Default, "if exhausted", "if plan_runway < 30m", 1)
+	draft := strings.Replace(routing.Default, "if not ctx.subscription.exhausted:", "if ctx.subscription.runway_hours == None or ctx.subscription.runway_hours >= 0.5:", 1)
 	if got := e.preview(t, "sub=alt", draft); got.Other != "claude" {
 		t.Fatal(got)
 	}
@@ -663,13 +677,7 @@ func TestBudgetForecastAndKeyHealth(t *testing.T) {
 	}
 	e.srv.recomputeSpend()
 	e.srv.plans.Apply("alt", full(false, 100))
-	draft := `start
- login
-live
- api_budget if usd_left >= 45 and remaining >= 50% and runway > 1h and runway < 3h
-handoff
- off
-`
+	draft := livePolicy(`[b for b in ctx.api_budgets if b.usd_left >= 45 and b.remaining >= 50 and 1 < b.runway_hours and b.runway_hours < 3]`)
 	if in := e.preview(t, "sub=alt", draft); len(in.Payments) != 1 {
 		t.Fatal(in)
 	}
@@ -684,7 +692,7 @@ handoff
 	}
 }
 
-func TestHandoffAndPaidOverage(t *testing.T) {
+func TestOfferOnExitAndPaidOverage(t *testing.T) {
 	e := setupAuto(t)
 	e.spend(t)
 	e.srv.plans.Apply("alt", full(true, 100))
@@ -692,7 +700,7 @@ func TestHandoffAndPaidOverage(t *testing.T) {
 	if in := e.preview(t, "sub=alt", ""); in.Other != "claude" || len(in.Payments) != 0 {
 		t.Fatal(in)
 	}
-	draft := strings.Replace(routing.Default, "login by remaining if exhausted and not near_limit", "off", 1)
+	draft := strings.Replace(routing.Default, "if not ctx.subscription.exhausted:", "if True:", 1)
 	if in := e.preview(t, "sub=alt", draft); in.Other != "" || strings.Join(in.Payments, ",") != "paid usage credits" {
 		t.Fatal(in)
 	}
@@ -703,5 +711,58 @@ func TestHandoffAndPaidOverage(t *testing.T) {
 	e.srv.plans.NoCredits("alt", "out_of_credits", time.Now())
 	if in := e.preview(t, "sub=alt", draft); len(in.Payments) != 0 {
 		t.Fatal(in)
+	}
+}
+
+func TestExplainAndRuntimeIsolation(t *testing.T) {
+	e := setupAuto(t)
+	e.srv.plans.Apply("alt", full(false, 20))
+	for _, tc := range []struct{ tool, mode string }{{"claude", "sdk"}, {"claude", "print"}, {"codex", "exec"}, {"codex", "interactive"}} {
+		policy := livePolicy(`ctx.api_budgets if ctx.mode == "` + tc.mode + `" else []`)
+		b, _ := json.Marshal(RoutingPreview{Rules: policy, Explain: true})
+		var out AutoInfo
+		if st := e.admin(t, "POST", "/api/routing/preview?tool="+tc.tool+"&mode="+tc.mode, string(b), &out); st != 200 || len(out.Payments) != 1 || !strings.Contains(strings.Join(out.Trace, " "), "[True]") {
+			t.Fatal(st, out)
+		}
+	}
+	// Deliberately declining to launch must still explain the decision.
+	b, _ := json.Marshal(RoutingPreview{Rules: "def start(ctx): return None\ndef offer_on_exit(ctx): return None\ndef live(ctx): return []", Explain: true})
+	var declined AutoInfo
+	if st := e.admin(t, "POST", "/api/routing/preview?tool=claude", string(b), &declined); st != 200 || declined.Account != "" || !strings.Contains(strings.Join(declined.Trace, " "), "start -> None") || len(declined.Skipped) == 0 {
+		t.Fatal(st, declined)
+	}
+	// A runtime error must never fall back to a paid source automatically.
+	if err := e.srv.keys.Update(func(d *keystore.Data) error { d.Rules = livePolicy("ctx.api_budgets[99]"); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if st, body, _ := e.claude(t, opusBody); st != 400 || !strings.Contains(body, "routing.star") || e.p.count() != 0 {
+		t.Fatal(st, body)
+	}
+}
+
+func BenchmarkLiveDecision(b *testing.B) {
+	for _, tc := range []struct {
+		name     string
+		used     float64
+		payments int
+		offer    bool
+	}{
+		{"included", 25, 2, false},
+		{"exhausted", 100, 1, true},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			e := setupAuto(b)
+			e.srv.plans.Apply("alt", full(false, tc.used))
+			e.srv.plans.Apply("claude", full(false, 35))
+			q := proxy.Session{Tool: "claude", Account: "alt", Project: "demo", Model: "claude-opus-5-6", App: true}
+			b.ReportAllocs()
+			for b.Loop() {
+				d := e.srv.keys.Data()
+				got := e.srv.proxy.Select(b.Context(), &d, q, nil)
+				if len(got.Payments) != tc.payments || (got.Other != nil) != tc.offer || len(got.Trace) > 0 {
+					b.Fatal(got)
+				}
+			}
+		})
 	}
 }
