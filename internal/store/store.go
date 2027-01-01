@@ -73,8 +73,9 @@ type Record struct {
 	UsageRaw   string `json:"usage_raw,omitempty"`
 
 	// Set by Rollup, where one Record stands for several requests.
-	N         int64 `json:"-"` // 0 = just this one
-	NUnpriced int64 `json:"-"`
+	N         int64     `json:"-"` // 0 = just this one
+	NUnpriced int64     `json:"-"`
+	LastTS    time.Time `json:"-"` // newest request in a rollup, for recent session counts
 }
 
 // Billing values: who paid for a request.

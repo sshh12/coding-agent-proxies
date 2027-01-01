@@ -137,12 +137,16 @@ func (d *DB) rollup(ctx context.Context, from, to int64) ([]Record, error) {
 		used   = "model != '' AND (input_tokens+cache_read_tokens+cache_write_5m_tokens+cache_write_1h_tokens+output_tokens) > 0 AND ts >= ? AND ts < ?"
 	)
 	ms := slice.Milliseconds()
-	rows, err := d.db.QueryContext(ctx, `SELECT MIN(ts) AS t, provider, managed, key_id, MAX(key_label), key_fp, MAX(key_hint), client, project, model, billing, account,
+	projects, err := d.projectRoots(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.db.QueryContext(ctx, `SELECT MIN(ts) AS t, MAX(ts), provider, managed, key_id, MAX(key_label), key_fp, MAX(key_hint), client, project, model, billing, account, COALESCE(NULLIF(session_id,''),run_id) AS sid, cwd,
 		COUNT(*), SUM(priced = 0), `+tokens+`, SUM(cost_usd), SUM(MAX(value_usd, cost_usd))
-		FROM requests WHERE `+used+` GROUP BY ts / ?, provider, managed, key_id, key_fp, client, project, model, billing, account
-		UNION ALL SELECT MIN(ts), provider, 0, '', '', '', '', client, project, model, '`+BillingPlan+`', account,
+		FROM requests WHERE `+used+` GROUP BY ts / ?, provider, managed, key_id, key_fp, client, project, model, billing, account, sid, cwd
+		UNION ALL SELECT MIN(ts), MAX(ts), provider, 0, '', '', '', '', client, project, model, '`+BillingPlan+`', account, session_id, '',
 		COUNT(*), SUM(priced = 0), `+tokens+`, 0, SUM(value_usd)
-		FROM history WHERE `+used+` GROUP BY ts / ?, provider, client, project, model, account ORDER BY t`, from, to, ms, from, to, ms)
+		FROM history WHERE `+used+` GROUP BY ts / ?, provider, client, project, model, account, session_id ORDER BY t`, from, to, ms, from, to, ms)
 	if err != nil {
 		return nil, err
 	}
@@ -150,14 +154,18 @@ func (d *DB) rollup(ctx context.Context, from, to int64) ([]Record, error) {
 	var out []Record
 	for rows.Next() {
 		var r Record
-		var ts int64
+		var ts, last int64
 		var managed int
-		if err := rows.Scan(&ts, &r.Provider, &managed, &r.KeyID, &r.KeyLabel, &r.KeyFP, &r.KeyHint, &r.Client, &r.Project, &r.Model, &r.Billing, &r.Account,
+		if err := rows.Scan(&ts, &last, &r.Provider, &managed, &r.KeyID, &r.KeyLabel, &r.KeyFP, &r.KeyHint, &r.Client, &r.Project, &r.Model, &r.Billing, &r.Account, &r.SessionID, &r.Cwd,
 			&r.N, &r.NUnpriced, &r.InputTokens, &r.CacheReadTokens, &r.CacheWrite5mTokens, &r.CacheWrite1hTokens, &r.OutputTokens, &r.ReasoningTokens, &r.WebSearchRequests,
 			&r.CostUSD, &r.ValueUSD); err != nil {
 			return nil, err
 		}
 		r.TS, r.Managed = time.UnixMilli(ts), managed == 1
+		r.LastTS = time.UnixMilli(last)
+		if root := projects.name(r); root != "" {
+			r.Project = root
+		}
 		out = append(out, r)
 	}
 	return out, rows.Err()

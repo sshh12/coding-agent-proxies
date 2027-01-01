@@ -99,6 +99,7 @@ type Server struct {
 	shutdown chan struct{}
 	remote   bool
 	index    *template.Template
+	widget   *widgetControl
 
 	settingsMu sync.Mutex // one copy of settings at a time
 }
@@ -156,6 +157,9 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{cfg: cfg, keys: ks, db: db, metrics: proxy.NewMetrics(), started: time.Now(), shutdown: make(chan struct{}), remote: remote}
+	if !remote {
+		s.widget = localWidget()
+	}
 	s.pricing.Store(pt)
 	s.limits = limits.New(cfg.Calendar, ks.Data, db.SpendByKey)
 	s.plans = plan.NewTracker(
@@ -418,7 +422,7 @@ func (s *Server) indexHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
 	w.Header().Set("X-Frame-Options", "DENY")
-	_ = s.index.Execute(w, map[string]string{"AdminToken": s.keys.Data().AdminToken, "Version": buildinfo.String()})
+	_ = s.index.Execute(w, map[string]any{"AdminToken": s.keys.Data().AdminToken, "Version": buildinfo.String(), "Widget": s.widget != nil})
 }
 
 func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {

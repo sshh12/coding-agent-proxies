@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -121,7 +122,7 @@ func listAccounts(ks *keystore.Store) int {
 		return 0
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "ID\tNAME\tTOOL\tLOGIN\tFOLDER")
+	fmt.Fprintln(w, "ID\tNAME\tALIASES\tTOOL\tLOGIN\tFOLDER")
 	for _, tool := range []string{keystore.ToolClaude, keystore.ToolCodex} {
 		cur := d.CurrentSub(tool)
 		for _, s := range d.Subs(tool) {
@@ -129,7 +130,7 @@ func listAccounts(ks *keystore.Store) int {
 			if s.ID == cur.ID {
 				id += " *"
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", id, s.Name, s.Tool, loginState(s), s.Dir)
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", id, s.Name, strings.Join(s.Aliases, ", "), s.Tool, loginState(s), s.Dir)
 		}
 	}
 	w.Flush()

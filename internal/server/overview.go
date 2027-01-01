@@ -120,8 +120,9 @@ func (s *Server) accountViews(d *keystore.Data, rows []store.Record, spans map[s
 // budgetView is a budget with how it got there and where it is heading.
 type budgetView struct {
 	limits.Status
+	Pace      pace       `json:"pace"`
 	Daily     []float64  `json:"daily"`         // spend per day, from the day of From up to today
-	Projected *float64   `json:"projected_usd"` // at the end of the month, at the pace of the last 7 days
+	Projected *float64   `json:"projected_usd"` // at the end of the budget window at this pace
 	RunsOut   *time.Time `json:"runs_out"`      // when the amount is used up at that pace
 	ByKey     []keySpend `json:"by_key"`
 }
@@ -156,6 +157,12 @@ func (s *Server) budgetViews(d *keystore.Data, budgets []limits.Status, rows []s
 			return j
 		}
 		keys, sum := map[string]*keySpend{}, 0.0
+		active := activeSessions{}
+		recentStart := now.Add(-2 * time.Hour)
+		if st.From.After(recentStart) {
+			recentStart = st.From
+		}
+		recentSpend := 0.0
 		for _, r := range of[st.ID] {
 			if r.TS.Before(st.From) || !r.TS.Before(st.To) {
 				continue
@@ -168,6 +175,10 @@ func (s *Server) budgetViews(d *keystore.Data, budgets []limits.Status, rows []s
 			k.Spent += r.CostUSD
 			sum += r.CostUSD
 			v.Daily[day(r.TS)] += r.CostUSD
+			active.add(r, now)
+			if !r.TS.Before(recentStart) && !r.TS.After(now) {
+				recentSpend += r.CostUSD
+			}
 		}
 		if c := st.Credit; c != nil && c.LeftAt != nil && !c.LeftAt.Before(st.From) {
 			// What other programs spent shows on the day the amount left was entered.
@@ -178,7 +189,9 @@ func (s *Server) budgetViews(d *keystore.Data, budgets []limits.Status, rows []s
 			v.ByKey = append(v.ByKey, *k)
 		}
 		slices.SortFunc(v.ByKey, func(a, b keySpend) int { return cmp.Or(cmp.Compare(b.Spent, a.Spent), cmp.Compare(a.ID, b.ID)) })
-		// The pace: the last 7 days of this month, today only as far as it has come.
+		// Use this budget's actual recent spend. Keep a labelled longer average
+		// for sparse budgets. A credit entered by hand isn't a burst of requests.
+		v.Pace = pace{Sessions: len(active), Method: "2h"}
 		recent, j := 0.0, max(0, len(days)-7)
 		for _, x := range v.Daily[j:] {
 			recent += x
@@ -188,12 +201,20 @@ func (s *Server) budgetViews(d *keystore.Data, budgets []limits.Status, rows []s
 			since = st.From
 		}
 		passed := now.Sub(since).Hours() / 24
-		if passed >= 1 && recent > 0 && !st.Blocked {
-			pace := recent / passed
-			v.Projected = ptr(st.SpentUSD + pace*st.To.Sub(now).Hours()/24)
-			if st.LimitUSD != nil && *v.Projected > *st.LimitUSD {
-				v.RunsOut = ptr(now.Add(time.Duration((*st.LimitUSD - st.SpentUSD) / pace * 24 * float64(time.Hour))))
+		if !st.Blocked {
+			if recentSpend > 0 && now.Sub(recentStart) >= 30*time.Minute {
+				v.Pace.PerHour = recentSpend / now.Sub(recentStart).Hours()
+			} else if passed >= 1 && recent > 0 && st.Credit == nil {
+				v.Pace.PerHour, v.Pace.Method = recent/(passed*24), "average"
 			}
+			limit := 0.0
+			if st.LimitUSD != nil {
+				limit = *st.LimitUSD
+			}
+			if st.Credit != nil {
+				limit -= st.Credit.ReserveUSD
+			}
+			v.Projected, v.RunsOut = forecast(now, st.To, st.SpentUSD, limit, v.Pace.PerHour)
 		}
 		out = append(out, v)
 	}

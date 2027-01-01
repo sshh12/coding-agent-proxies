@@ -11,6 +11,7 @@
 //     --data <dir>                             settings, cache and log folder, for tests
 //   AIUsageWidget.exe --install | --uninstall  Startup and Start menu shortcuts
 //   AIUsageWidget.exe --exit                   ask the running widget to close, wait up to 5 s
+//   AIUsageWidget.exe --disable                exit and suspend automatic startup until next launch
 //   AIUsageWidget.exe --snapshot <png> [--file <status.json>] [--scale 1.5] [--offline]
 
 using System;
@@ -53,10 +54,16 @@ namespace AIUsageWidget
             {
                 string error = App.ParseArgs(args);
                 if (error != null) return Fail(error, 2);
-                if (App.Mode == "exit") return SingleInstance.AskToExit(5000) ? 0 : Fail("The widget is still running. Choose Exit from its tray icon, then try again.", 1);
+                if (App.Mode == "exit" || App.Mode == "disable")
+                {
+                    if (!SingleInstance.AskToExit(5000)) return Fail("The widget is still running. Choose Exit from its tray icon, then try again.", 1);
+                    if (App.Mode == "disable") Shortcuts.Disable();
+                    return 0;
+                }
                 if (App.Mode == "install") { Shortcuts.Install(); return 0; }
                 if (App.Mode == "uninstall") { Shortcuts.Uninstall(); return 0; }
                 if (App.Mode == "snapshot") { Snapshot.Save(); return 0; }
+                Shortcuts.Restore();
                 return RunWidget();
             }
             catch (Exception e) { return Fail(e.GetType().Name + ": " + e.Message, 1); }
@@ -123,7 +130,7 @@ namespace AIUsageWidget
             for (int i = 0; i < args.Length; i++)
             {
                 string a = args[i];
-                if (a == "--install" || a == "--uninstall" || a == "--exit") { Mode = a.Substring(2); continue; }
+                if (a == "--install" || a == "--uninstall" || a == "--exit" || a == "--disable") { Mode = a.Substring(2); continue; }
                 if (a == "--offline") { Offline = true; continue; }
                 if (a != "--home" && a != "--data" && a != "--snapshot" && a != "--file" && a != "--scale") return "Unknown option: " + a;
                 if (++i >= args.Length) return a + " needs a value.";
@@ -967,6 +974,23 @@ namespace AIUsageWidget
         {
             get { return File.Exists(StartupLink); }
             set { if (value) Create(StartupLink); else File.Delete(StartupLink); }
+        }
+
+        // Leave the Start menu shortcut intact. Reopening the widget there or from
+        // the dashboard restores the user's previous "Start with Windows" choice.
+        public static void Disable()
+        {
+            bool startup = !App.DataGiven && StartsWithWindows;
+            if (App.ReadFile("disabled") == null) App.WriteFile("disabled", startup ? "startup" : "manual");
+            if (startup) StartsWithWindows = false;
+        }
+
+        public static void Restore()
+        {
+            string previous = App.ReadFile("disabled");
+            if (previous == null) return;
+            if (!App.DataGiven && previous == "startup") StartsWithWindows = true;
+            File.Delete(Path.Combine(App.DataDir, "disabled"));
         }
 
         public static void Install()

@@ -59,7 +59,7 @@ Start a session
 
 See usage
   cap ui                       open the dashboard
-  cap usage [--period day|week|month|quarter] [--by model|key|project|client] [--n N] [--key KEY]
+  cap usage [--period day|week|month|quarter|year] [--by model|key|project|client] [--n N] [--key KEY]
   cap summary [--json]         this month's spend on API keys, by program
 
 Accounts, keys and budget
@@ -273,9 +273,9 @@ func compact(n int64) string {
 
 func cmdUsage(args []string) int {
 	fs := flag.NewFlagSet("usage", flag.ExitOnError)
-	period := fs.String("period", "day", "day | week | month | quarter")
+	period := fs.String("period", "day", "day | week | month | quarter | year")
 	by := fs.String("by", "model", "model | key | project | client | provider | billing")
-	n := fs.Int("n", 0, "number of periods (default 14 days / 8 weeks / 6 months / 4 quarters)")
+	n := fs.Int("n", 0, "number of periods (default 14 days / 8 weeks / 6 months / 4 quarters / 3 years)")
 	all := fs.Bool("all", false, "also your plans (their usage at API prices) and other API keys")
 	keyArg := fs.String("key", "", "only this key (id, label, or fingerprint; retired keys too)")
 	asJSON := fs.Bool("json", false, "machine-readable output")
@@ -294,7 +294,7 @@ func cmdUsage(args []string) int {
 		return die(err)
 	}
 	if *n <= 0 {
-		*n = map[report.Period]int{report.Day: 14, report.Week: 8, report.Month: 6, report.Quarter: 4}[p]
+		*n = map[report.Period]int{report.Day: 14, report.Week: 8, report.Month: 6, report.Quarter: 4, report.Year: 3}[p]
 	}
 	db, err := store.Open(paths.DBFile(), true)
 	if err != nil {

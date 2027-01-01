@@ -23,6 +23,10 @@ import (
 )
 
 func (s *Server) routesAPI(m *http.ServeMux) {
+	if s.widget != nil {
+		m.HandleFunc("GET /api/widget", s.guard(roleAdmin, s.widget.serve))
+		m.HandleFunc("POST /api/widget", s.guard(roleAdmin, s.widget.serve))
+	}
 	// reads: admin (dashboard) or client token (launchers)
 	m.HandleFunc("GET /api/overview", s.guard(roleAdmin, s.apiOverview))
 	m.HandleFunc("GET /api/series", s.guard(roleAdmin, s.apiSeries))
@@ -31,6 +35,8 @@ func (s *Server) routesAPI(m *http.ServeMux) {
 	m.HandleFunc("GET /api/pricing", s.guard(roleAdmin, s.apiPricing))
 	m.HandleFunc("GET /api/keys", s.guard(roleAdmin, s.apiKeys))
 	m.HandleFunc("GET /api/settings", s.guard(roleAdmin, s.apiSettings))
+	m.HandleFunc("GET /api/subscriptions", s.guard(roleAdmin, s.apiSubscriptions))
+	m.HandleFunc("POST /api/subscriptions/{id}", s.guard(roleAdmin, s.apiEditSubscription))
 	m.HandleFunc("GET /api/runs/{id}", s.guard(roleClient, s.apiRun))
 	m.HandleFunc("GET /api/limits", s.guard(roleClient, s.apiLimits))
 	m.HandleFunc("GET /api/status", s.guard(roleView, s.apiStatus))
@@ -144,19 +150,35 @@ func (s *Server) apiSeries(w http.ResponseWriter, r *http.Request) {
 	}
 	n, _ := strconv.Atoi(q.Get("n"))
 	if n <= 0 {
-		n = map[report.Period]int{report.Day: 30, report.Week: 12, report.Month: 12, report.Quarter: 8}[p]
+		n = map[report.Period]int{report.Day: 30, report.Week: 12, report.Month: 12, report.Quarter: 8, report.Year: 3}[p]
 	}
 	n = min(n, 400)
 	by := orDefault(q.Get("by"), "model")
 	cal := s.cfg.Calendar
-	from, to := cal.Range(p, n, time.Now())
+	now := time.Now()
+	from, to := cal.Range(p, n, now)
+	span := q.Get("range")
+	switch span {
+	case "":
+	case "ytd":
+		from, to = cal.Start(now, report.Year), cal.Next(cal.Start(now, report.Day), report.Day)
+	case "last-year":
+		to = cal.Start(now, report.Year)
+		from = to.AddDate(-1, 0, 0)
+	case "year":
+		to = cal.Next(cal.Start(now, report.Day), report.Day)
+		from = to.AddDate(-1, 0, 0)
+	default:
+		writeJSON(w, 400, map[string]string{"error": "unknown date range"})
+		return
+	}
 	rows, err := s.usage(r.Context(), store.Filter{From: from, To: to, ManagedOnly: q.Get("managed") == "1", KeyFP: q.Get("key")})
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, 200, map[string]any{
-		"period": p, "by": by, "from": from, "to": to,
+		"period": p, "by": by, "from": from, "to": to, "range": span,
 		"buckets": report.Series(rows, cal, p, by, from, to),
 		"groups":  report.Breakdown(rows, by),
 	})

@@ -83,9 +83,7 @@ try {
     # Not while an older proxy keeps running: it can't read the file this may upgrade.
     if (-not $NoRestart) { & $cap accounts detect | Out-Host }
 
-    if (-not $NoRestart) { & $cap start | Out-Host }
-    & $cap status | Out-Host
-
+    # The dashboard checks for the widget executable when the proxy starts.
     if (-not $NoWidget) {
         $first = -not (Test-Path $widget)
         if (-not $first) { Start-Process $widget '--exit' -Wait }
@@ -97,10 +95,20 @@ try {
             Move-Item (Join-Path $widgetNew $f) $dest
         }
         Remove-Item $widgetNew -Recurse -Force
-        # Shortcuts only the first time: later, "Start with Windows" in its menu is your choice.
-        if ($first) { Start-Process $widget '--install' -Wait }
-        Start-Process $widget
-        Write-Host 'AIUsageWidget is running. Look for the ring in the system tray.'
+    }
+
+    if (-not $NoRestart) { & $cap start | Out-Host }
+    & $cap status | Out-Host
+
+    if (-not $NoWidget) {
+        if (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'AIUsageWidget\disabled')) {
+            Write-Host 'AIUsageWidget is disabled. You can turn it on in the dashboard.'
+        } else {
+            # Shortcuts only the first time: later, "Start with Windows" in its menu is your choice.
+            if ($first) { Start-Process $widget '--install' -Wait }
+            Start-Process $widget
+            Write-Host 'AIUsageWidget is running. Look for the ring in the system tray.'
+        }
     }
 }
 finally { Pop-Location }

@@ -736,6 +736,47 @@ func TestAutoCodexWebSocketAndLists(t *testing.T) {
 	}
 }
 
+func TestCodexZeroWeekWithLocalActivity(t *testing.T) {
+	e := setupAuto(t)
+	ctx := t.Context()
+	now := time.Now().Truncate(time.Millisecond)
+	from := now.Add(-time.Hour)
+	a := plan.Account{Windows: map[string]plan.Window{}}
+	row := func(reset time.Time, used float64) statusRow {
+		a.Windows["7d"] = plan.Window{ID: "7d", Label: "Weekly", Reset: reset, Used: used}
+		return e.srv.planCard(ctx, keystore.Subscription{ID: "codex", Tool: keystore.ToolCodex}, a, true, now).Rows[0]
+	}
+	reset := from.Add(week)
+	if got := row(reset, 0); got.Detail != "" {
+		t.Fatal(got)
+	}
+	for _, r := range []store.Record{
+		{Account: "codex", TS: from, Billing: store.BillingIncluded},
+		{Account: "codex", TS: from.Add(-time.Millisecond), Billing: store.BillingIncluded},
+		{Account: "codex", TS: from, Billing: store.BillingKey, Managed: true},
+		{Account: "codex", TS: from, Billing: store.BillingExtra},
+		{Account: "other", TS: from, Billing: store.BillingIncluded},
+	} {
+		r.Provider, r.Model, r.OutputTokens = "openai", "gpt-6", 1
+		if err := e.srv.db.Insert(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := row(reset, 0); got.Detail != "1 request on this PC since reset" {
+		t.Fatal(got)
+	}
+	r := store.Record{Account: "codex", TS: now.Add(-time.Minute), ResponseID: "resp_local", Model: "gpt-6", OutputTokens: 1}
+	if err := e.srv.db.AddHistory(ctx, store.LogFile{Path: "test"}, []store.Record{r}); err != nil {
+		t.Fatal(err)
+	}
+	if got := row(reset, 0); *got.Percent != 0 || got.Value != "0%" || got.Detail != "2 requests on this PC since reset" {
+		t.Fatal(got)
+	}
+	if row(reset, 1).Detail != "" || row(now, 0).Detail != "" || row(time.Time{}, 0).Detail != "" {
+		t.Fatal("unexpected detail outside an active zero-percent week")
+	}
+}
+
 func TestStatusAPI(t *testing.T) {
 	e := setupAuto(t)
 	e.srv.plans.Apply("alt", full(true, 100))

@@ -59,7 +59,7 @@ terminal:
 
 ```powershell
 claude-auto      # or codex-auto
-cap ui           # the dashboard. Add API keys and budgets on its Keys tab
+cap ui           # the dashboard. Add API keys and budgets on its API Keys tab
 ```
 
 It is useful without any API key, too: you still see all your limits and usage. To update, run `git pull` and the
@@ -91,9 +91,13 @@ heading:
   <img alt="A chart per subscription and budget with the amount used, the limit, and the expected pace" src="docs/images/limits-light.png">
 </picture>
 
-Below that is what you used per day, week, month or quarter, by subscription or budget, model, project, key
-and more. Included usage costs nothing extra, so it is shown at its value at API prices. Sessions from plain
-`claude` and `codex` count as well.
+Hover over a run-out estimate or focus it with the keyboard for the local time. The estimate assumes your recent
+pace continues. The session count includes sessions with requests in the last 30 minutes.
+
+The chart below opens on **Value** at API prices, including usage covered by subscriptions and sessions from
+plain `claude` and `codex`. **Cost** shows what you spent. Choose a range such as year to date or the past year,
+then switch between daily, weekly, monthly, quarterly and yearly totals. Grouping applies to both the chart and
+the table underneath.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/chart-dark.png">
@@ -109,11 +113,16 @@ and more. Included usage costs nothing extra, so it is shown at its value at API
 A small panel for your desktop, with a ring in the system tray. It shows the same limits and budgets as the
 dashboard, when they reset, and what is paying right now.
 
-Right-click it to choose the account for new sessions, open the dashboard, or start it with Windows.
+Use **Windows widget** next to **Theme** in the dashboard to turn the panel and tray icon on or off.
+Turning it off also pauses automatic startup. Turning it back on restores your previous **Start with Windows** choice.
+
+Right-click the widget to choose the account for new sessions, open the dashboard, or change **Start with Windows**.
 
 ### Accounts
 
 The install script finds your logins (`~/.claude`, `~/.claude-work`, `~/.codex`, ...).
+On the **Subscriptions** tab you can choose the default account for each tool, edit its display name and add
+comma-separated aliases for `--account` and `cap use`. Aliases ignore case. The original ID and usage history stay intact.
 
 ```powershell
 cap accounts                    # list them

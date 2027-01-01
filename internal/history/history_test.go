@@ -38,6 +38,39 @@ func write(t *testing.T, text string, path ...string) {
 	}
 }
 
+func TestBackfillSessionCheckout(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "repo")
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "projects", "example", "s1.jsonl")
+	line := strings.Replace(claudeLine("first", 1), `C:\\dev\\site`, strings.ReplaceAll(root, `\`, `\\`), 1)
+	write(t, line, file)
+	db, err := store.Open(filepath.Join(dir, "usage.db"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := t.Context()
+	old := store.Record{Provider: "anthropic", SessionID: "s1", Project: "wf_123", TS: time.Now(), OutputTokens: 11, Model: "model", ResponseID: "worker"}
+	if err := db.AddHistory(ctx, store.LogFile{Path: file, Pos: int64(len(line))}, []store.Record{old}); err != nil {
+		t.Fatal(err)
+	}
+	scanner := Scanner{DB: db, Subs: func() []keystore.Subscription {
+		return []keystore.Subscription{{ID: "claude", Tool: "claude", Dir: dir}}
+	}}
+	for i := 0; i < 2; i++ {
+		if err := scanner.Scan(ctx); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := db.Rollup(ctx, store.Filter{History: true})
+		if err != nil || len(rows) != 1 || rows[0].Project != "repo" || rows[0].OutputTokens != 11 {
+			t.Fatalf("%v %+v", err, rows)
+		}
+	}
+}
+
 func TestScan(t *testing.T) {
 	ctx, dir := context.Background(), t.TempDir()
 	alt, main, codex := filepath.Join(dir, "alt"), filepath.Join(dir, "main"), filepath.Join(dir, "codex")

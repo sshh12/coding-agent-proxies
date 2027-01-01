@@ -115,7 +115,7 @@ func (s *Server) status(ctx context.Context) statusDoc {
 		}
 		doc.Routes = append(doc.Routes, s.route(tool, cur, v, now))
 		for _, sub := range d.Subs(tool) {
-			doc.Accounts = append(doc.Accounts, planCard(sub, v.Accounts[sub.ID], sub.ID == cur.ID, now))
+			doc.Accounts = append(doc.Accounts, s.planCard(ctx, sub, v.Accounts[sub.ID], sub.ID == cur.ID, now))
 		}
 	}
 	doc.Accounts = append(doc.Accounts, s.budgetCards(ctx, &d, now)...)
@@ -165,7 +165,7 @@ func bar(id, label string, pct float64, sev string, reset time.Time) statusRow {
 	return statusRow{Type: "bar", ID: id, Label: label, Percent: ptr(min(max(pct, 0), 100)), Value: pctText(pct), Severity: sev, ResetsAt: timePtr(reset)}
 }
 
-func planCard(sub keystore.Subscription, a plan.Account, current bool, now time.Time) statusAccount {
+func (s *Server) planCard(ctx context.Context, sub keystore.Subscription, a plan.Account, current bool, now time.Time) statusAccount {
 	c := statusAccount{
 		ID: sub.ID, Kind: "plan", Tool: sub.Tool, Name: sub.Name, Short: sub.ShortName(),
 		Plan: a.Plan, Current: current, Status: "ok", Note: a.Note, CheckedAt: timePtr(a.Checked), Severity: "normal", Rows: []statusRow{},
@@ -210,6 +210,17 @@ func planCard(sub keystore.Subscription, a plan.Account, current bool, now time.
 			sev, reset = "normal", time.Time{}
 		}
 		row := bar(w.ID, w.Label, pct, sev, reset)
+		// ChatGPT can still report 0% after requests. Keep its quota intact
+		// and show independently recorded activity for that same week.
+		if sub.Tool == keystore.ToolCodex && w.ID == "7d" && pct == 0 && reset.After(now) && reset.Add(-week).Before(now) {
+			n, err := s.db.PlanRequests(ctx, sub.ID, reset.Add(-week), now)
+			if err == nil && n > 0 {
+				row.Detail = fmt.Sprintf("%d requests on this PC since reset", n)
+				if n == 1 {
+					row.Detail = "1 request on this PC since reset"
+				}
+			}
+		}
 		if strings.HasPrefix(w.ID, "refused") {
 			row.Value = "used up"
 			if w.Match != "" {

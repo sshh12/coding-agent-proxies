@@ -27,7 +27,7 @@ import (
 
 const (
 	every   = time.Minute
-	oldest  = 120 * 24 * time.Hour // logs untouched for longer are left out: reports start at this quarter
+	oldest  = 731 * 24 * time.Hour // include the previous calendar year, even after a leap day
 	batch   = 400
 	longest = 64 << 20 // a line longer than this holds no answer
 	huge    = 1 << 30  // read after everything else, noting how far it got this often
@@ -47,7 +47,8 @@ type Scanner struct {
 	Subs  func() []keystore.Subscription
 	Price func(*store.Record)
 
-	checked int64 // requests compared with the logs so far, by row id
+	checked      int64 // requests compared with the logs so far, by row id
+	checkedRoots bool
 
 	mu sync.Mutex
 	st State
@@ -106,6 +107,7 @@ func (s *Scanner) Scan(ctx context.Context) error {
 		return err
 	}
 	var jobs []job
+	var roots []store.LogFile
 	files, compressed := 0, 0
 	for _, sub := range s.Subs() {
 		for _, dir := range logDirs(sub) {
@@ -130,6 +132,14 @@ func (s *Scanner) Scan(ctx context.Context) error {
 				files++
 				f := done[path]
 				f.Path = path
+				// Older versions kept only the leaf folder of each Claude answer.
+				// Recover the main session's launch folder without replaying the log.
+				if !s.checkedRoots && f.Pos > 0 && f.Project == "" && sub.Tool == keystore.ToolClaude && filepath.Dir(filepath.Dir(path)) == dir {
+					if cwd := launchFolder(path); cwd != "" {
+						f.Project = cwd
+						roots = append(roots, f)
+					}
+				}
 				if f.Pos > in.Size() { // rewritten
 					f = store.LogFile{Path: path}
 				}
@@ -140,6 +150,15 @@ func (s *Scanner) Scan(ctx context.Context) error {
 			})
 		}
 	}
+	for _, f := range roots {
+		if err := s.DB.AddHistory(ctx, f, nil); err != nil {
+			return err
+		}
+	}
+	if len(roots) > 0 {
+		s.DB.Forget()
+	}
+	s.checkedRoots = true
 	// Oldest first: a conversation that moved to another account is in both logs, and what is
 	// in both was used under the first.
 	slices.SortStableFunc(jobs, func(a, b job) int {
@@ -200,6 +219,25 @@ func (s *Scanner) Scan(ctx context.Context) error {
 	}
 	s.set(func(st *State) { st.State, st.FilesLeft = "ready", 0 })
 	return nil
+}
+
+func launchFolder(path string) string {
+	f, err := open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	lines := bufio.NewScanner(io.LimitReader(f, 1<<20))
+	lines.Buffer(nil, 1<<20)
+	for lines.Scan() {
+		var meta struct {
+			Cwd string `json:"cwd"`
+		}
+		if json.Unmarshal(lines.Bytes(), &meta) == nil && meta.Cwd != "" {
+			return meta.Cwd
+		}
+	}
+	return ""
 }
 
 func logDirs(sub keystore.Subscription) []string {
@@ -311,6 +349,9 @@ func parseClaude(line []byte, f *store.LogFile) (store.Record, bool) {
 	}
 	if json.Unmarshal(line, &l) != nil || l.Type != "assistant" || l.Message.ID == "" || strings.HasPrefix(l.Message.Model, "<") {
 		return store.Record{}, false
+	}
+	if f.Project == "" && filepath.Base(filepath.Dir(f.Path)) != "subagents" {
+		f.Project = l.Cwd
 	}
 	body, _ := json.Marshal(map[string]any{"type": "message", "id": l.Message.ID, "model": l.Message.Model, "usage": l.Message.Usage})
 	p := usage.NewParser(string(keystore.Anthropic), "application/json")

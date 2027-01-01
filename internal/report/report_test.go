@@ -63,6 +63,33 @@ func TestWeeksStartMonday(t *testing.T) {
 	}
 }
 
+func TestCalendarYearAndClippedBuckets(t *testing.T) {
+	c := Calendar{Loc: time.UTC, FiscalStart: time.November}
+	from, to := c.Range(Year, 2, d(2025, 1, 8))
+	if !from.Equal(d(2024, 1, 1).Add(-12*time.Hour)) || !to.Equal(d(2026, 1, 1).Add(-12*time.Hour)) {
+		t.Fatalf("calendar years %v to %v", from, to)
+	}
+	years := Series([]store.Record{{TS: d(2024, 2, 29)}}, c, Year, "", from, to)
+	if len(years) != 2 || years[0].Total.Requests != 1 || years[1].Key != "2025" || years[1].Label != "2025" {
+		t.Fatalf("years %+v", years)
+	}
+	from, to = c.Start(d(2025, 1, 8), Year), c.Start(d(2025, 1, 9), Day)
+	rows := []store.Record{{TS: from.Add(-time.Minute)}, {TS: from}, {TS: to.Add(-time.Minute)}, {TS: to}}
+	for _, period := range []Period{Week, Quarter} {
+		b := Series(rows, c, period, "", from, to)
+		if !b[0].Start.Equal(from) || !b[len(b)-1].End.Equal(to) {
+			t.Fatalf("%s boundaries %+v", period, b)
+		}
+		var requests int64
+		for _, bucket := range b {
+			requests += bucket.Total.Requests
+		}
+		if requests != 2 {
+			t.Fatalf("%s included usage outside the date range", period)
+		}
+	}
+}
+
 func TestRangeAndSeries(t *testing.T) {
 	now := d(2026, 11, 25)
 	from, to := cal.Range(Quarter, 4, now)

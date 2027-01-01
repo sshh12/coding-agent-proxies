@@ -96,7 +96,8 @@ type limitWindow struct {
 	Warning  bool         `json:"warning"`
 	Points   []limitPoint `json:"points"`        // empty = no active week
 	Measured *time.Time   `json:"measured_from"` // points before this are estimates; null = none are
-	Project  *float64     `json:"projected"`     // percent at the reset, at the average pace so far
+	Project  *float64     `json:"projected"`     // percent at reset if the current load continues
+	Pace     pace         `json:"pace"`
 	RunsOut  *time.Time   `json:"runs_out"`
 }
 
@@ -132,16 +133,17 @@ func (s *Server) limitWindow(ctx context.Context, w weeklyWindow, rows []store.R
 	from := w.from()
 	v.From, v.To = &from, ptr(w.Reset)
 
-	var known []limitPoint
+	var raw, known []limitPoint
 	readings, err := s.db.LimitReadings(ctx, w.sub.ID, w.ID, from)
 	if err != nil {
 		log.Printf("limits: %v", err)
 	}
 	for _, r := range readings {
-		if !sameReset(r.Resets, w.Reset) {
+		if !sameReset(r.Resets, w.Reset) || r.TS.After(now) {
 			continue
 		}
 		p := limitPoint{T: r.TS, Used: r.Used}
+		raw = append(raw, p)
 		if n := len(known); n > 0 && r.TS.Truncate(time.Hour).Equal(known[n-1].T.Truncate(time.Hour)) && n > 1 {
 			known[n-1] = p // one per hour is enough
 		} else {
@@ -178,11 +180,17 @@ func (s *Server) limitWindow(ctx context.Context, w weeklyWindow, rows []store.R
 		v.Points = append(v.Points, limitPoint{T: now, Used: used})
 	}
 
-	if passed := now.Sub(from); passed >= 12*time.Hour && used > 0 && !v.Blocked {
-		v.Project = ptr(used * float64(week) / float64(passed))
-		if *v.Project > 100 {
-			v.RunsOut = ptr(from.Add(time.Duration(float64(passed) * 100 / used)))
+	active := activeSessions{}
+	for i := range rows {
+		r := &rows[i]
+		if r.Account == w.sub.ID && !r.Managed && r.Billing != store.BillingExtra && (!r.TS.Before(from) || !r.LastTS.Before(from)) && w.Applies(r.Model) {
+			active.add(r, now)
 		}
+	}
+	v.Pace = pace{Sessions: len(active), Method: "recent"}
+	if !v.Blocked {
+		v.Pace.PerHour = weeklyRate(raw, from, now, used)
+		v.Project, v.RunsOut = forecast(now, w.Reset, used, 100, v.Pace.PerHour)
 	}
 	return v
 }

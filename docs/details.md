@@ -87,7 +87,7 @@ there shows what would change and copies one account's settings to all the other
 A **budget** is an amount per calendar month. It covers one key, or several keys that share it. Keys are used in order. A
 budget without an amount has no limit.
 
-Set this up in the dashboard, on the **Keys** tab: add, test, rename, replace, reorder, turn off or delete keys, and add or change
+On the **API Keys** tab you can add, test, rename, replace, reorder, turn off or delete keys, and add or change
 budgets. Everything is stored in `secrets/keys.json` (ignored by git, only readable by you). You can edit that file too:
 changes apply within a second, and a file with a mistake is ignored until it is fixed.
 
@@ -117,7 +117,7 @@ cap limit off "Side project"    # no limit
 ## A subscription's monthly API credit
 
 Claude Max, Ultra and Team plans [come with API credit](https://support.claude.com/en/articles/17154008) that is granted when
-the plan renews and expires a month later. Make its budget a **monthly credit** on the Keys tab: the amount granted, what
+the plan renews and expires a month later. On the **API Keys** tab, choose **monthly credit** and enter the amount granted, what
 the Console says is left, when it expires, and the subscription it comes with.
 
 * It follows the grant's own dates instead of the calendar month.
@@ -139,6 +139,10 @@ the Console says is left, when it expires, and the subscription it comes with.
 * **Prometheus:** `GET /metrics` has requests, tokens and cost by provider, key, model and program, and `cap_month_spend_usd` and
   `cap_month_limit_usd` for each budget.
 
+**Codex can show 0% after a request.** The weekly percentage comes from ChatGPT. When it reports zero, the dashboard and
+widget also show how many requests this PC recorded for that subscription since the weekly reset, if any. The reset can
+fall in the middle of the calendar week shown in the Usage table.
+
 **Plain `claude` and `codex` sessions** are counted too. The local proxy reads them from the conversation logs these programs keep on
 this computer, once a minute. It takes the time, model, token counts, folder and ids of each answer, and nothing of what was
 written. They show up as "Subscription, other sessions", because the logs don't say whether included usage or usage credits
@@ -149,13 +153,27 @@ Costs are computed from the token counts each response reports (input, cache rea
 including reasoning, web searches), including long-context prices, OpenAI service tiers, and Anthropic's fast mode and US-only prices.
 Every row keeps the provider's own usage numbers, so history can be priced again (`cap pricing reprice --all`).
 
+The usage chart groups nested worktrees by the enclosing checkout when session or Git metadata identifies it.
+Separate top-level folders stay separate. When the checkout is unknown, the recorded project name stays in place.
+The history scanner looks back 731 days for local logs so the previous calendar year can be included.
+
+Weekly forecasts weight the latest 1, 2 and 4 hours of provider readings at 60%, 30% and 10%. API budgets use
+the latest two hours of spend. A budget with no recent spend can show a longer average of up to seven days.
+Each rate already includes concurrent sessions. Hover or focus a run-out estimate for its local date and time.
+The estimates assume the same load continues through the reset.
+
+To compare rates on your own data, run `python scripts/backtest_pace.py` from the checkout. This optional
+read-only check scores overlapping 1, 2 and 4 hour forecasts with at least one recently active session.
+The continuous subset also has activity throughout the forecast. Lower errors mean closer estimates of usage.
+API comparisons use individual keys with at least $1 of spend in a month, since keys can move between budgets.
+
 ## Commands
 
 `cap` without anything after it lists them all. The ones not mentioned elsewhere on this page:
 
 ```powershell
 cap ui                          # open the dashboard
-cap usage --period month        # usage in the terminal: day, week, month or quarter
+cap usage --period month        # choose day, week, month, quarter or year
 cap usage --all --by project    # with subscriptions, by project. Also: model, key, client, billing
 cap summary --json              # this month's spend on API keys, by program
 cap status                      # is the local proxy running, and where is everything

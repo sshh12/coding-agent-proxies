@@ -215,7 +215,7 @@ func find(subs []keystore.Subscription, id string) (keystore.Subscription, bool)
 	return keystore.Subscription{}, false
 }
 
-// FindAccount looks an account up by what people call it: its id, short name or name.
+// FindAccount accepts an id, explicit alias, short name or display name.
 func FindAccount(subs []keystore.Subscription, name string) (keystore.Subscription, error) {
 	var none keystore.Subscription
 	var named, all []string
@@ -224,10 +224,11 @@ func FindAccount(subs []keystore.Subscription, name string) (keystore.Subscripti
 		if strings.EqualFold(name, s.ID) {
 			return s, nil
 		}
-		if strings.EqualFold(name, s.Short) || strings.EqualFold(name, s.Name) {
+		if strings.EqualFold(name, s.Short) || strings.EqualFold(name, s.Name) ||
+			slices.ContainsFunc(s.Aliases, func(a string) bool { return strings.EqualFold(a, name) }) {
 			found, named = s, append(named, s.ID)
 		}
-		all = append(all, fmt.Sprintf("%s (%s)", s.ID, s.ShortName()))
+		all = append(all, fmt.Sprintf("%s (%s)", s.ID, strings.Join(append([]string{s.ShortName()}, s.Aliases...), ", ")))
 	}
 	switch len(named) {
 	case 1:

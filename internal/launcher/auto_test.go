@@ -291,6 +291,12 @@ func TestFindAccount(t *testing.T) {
 	if _, err := FindAccount(subs, "nope"); err == nil || !strings.Contains(err.Error(), "Your accounts: claude-alt (Alt), codex-alt (Alt), claude (Claude)") {
 		t.Error("unknown:", err)
 	}
+	subs[1].Aliases = []string{"work", "research"}
+	for _, name := range []string{"WORK", "Research", "codex-alt", "Codex Alt"} {
+		if sub, err := FindAccount(subs, name); err != nil || sub.ID != "codex-alt" {
+			t.Errorf("%s: %v %v", name, sub, err)
+		}
+	}
 }
 
 // An older proxy doesn't know the session's account and would bill the API key.

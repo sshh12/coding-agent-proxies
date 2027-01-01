@@ -31,6 +31,19 @@ const historyCols = "response_id, ts, provider, account, client, project, sessio
 	"cache_write_5m_tokens, cache_write_1h_tokens, output_tokens, reasoning_tokens, web_search_requests, " +
 	"service_tier, speed, inference_geo, value_usd, priced"
 
+// PlanRequests counts local activity in a provider's window. Its start can cut
+// through a 15-minute rollup, so use the original timestamps from both sources.
+func (d *DB) PlanRequests(ctx context.Context, account string, from, to time.Time) (int64, error) {
+	const used = `account = ?1 AND ts >= ?2 AND ts < ?3 AND model != ''
+		AND input_tokens + cache_read_tokens + cache_write_5m_tokens + cache_write_1h_tokens + output_tokens > 0`
+	var n int64
+	err := d.db.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM requests WHERE `+used+` AND managed = 0 AND billing = ?4) +
+		(SELECT COUNT(*) FROM history WHERE `+used+`)`,
+		account, from.UnixMilli(), to.UnixMilli(), BillingIncluded).Scan(&n)
+	return n, err
+}
+
 // LimitReading is how much of a plan's limit was used at some time, in percent.
 type LimitReading struct {
 	TS, Resets time.Time
@@ -68,7 +81,7 @@ type LogFile struct {
 	Path    string
 	Pos     int64
 	Mark    string // hash of what is right before Pos, to notice a rewritten log
-	Project string // the folder its session runs in, stated only at the start of a Codex log
+	Project string // launch folder of the main session
 }
 
 // LogFiles returns every conversation log read so far.

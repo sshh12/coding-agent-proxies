@@ -16,14 +16,17 @@ const state = {
   period: store.get("period", "day"),
   by: store.get("by", "account"),
   n: store.get("n", {}),
-  measure: store.get("measure", "value"), // cost | value (at API list price)
+  range: store.get("range", ""),
+  measure: "value", // each page opens with subscriptions included
   managed: store.get("managed", false), // off by default: plan usage has no saved key
   key: store.get("key", ""), // secret fingerprint; "" = all keys
 };
 if (![...document.querySelectorAll("#by option")].some((o) => o.value === state.by)) state.by = "account"; // a grouping that no longer exists
 let keyOptions = [];
-const RANGES = { day: [14, 30, 60, 90], week: [8, 12, 26, 52], month: [6, 12, 24], quarter: [4, 8, 12] };
-const DEFAULT_N = { day: 30, week: 12, month: 12, quarter: 8 };
+const RANGES = { day: [14, 30, 60, 90, 180], week: [8, 12, 26, 52, 104], month: [6, 12, 24, 36, 60], quarter: [4, 8, 12, 20], year: [2, 3, 5, 10] };
+const DEFAULT_N = { day: 30, week: 12, month: 12, quarter: 8, year: 3 };
+const DATE_RANGES = { ytd: "Year to date (YTD)", year: "Past year", "last-year": "Previous calendar year" };
+const rangeText = (d) => DATE_RANGES[d.range] || `Last ${d.buckets.length} ${d.period}s`;
 
 // ---------- utilities -----------------------------------------------------------
 
@@ -142,7 +145,7 @@ function setTab(name) {
   for (const b of document.querySelectorAll("#tabs button")) b.setAttribute("aria-selected", String(b.dataset.tab === name));
   for (const s of document.querySelectorAll(".tab")) s.hidden = s.id !== "tab-" + name;
   if (name !== "usage") banner(""); // its warnings belong to the usage numbers
-  ({ accounts: () => { loadAccounts(); if (!syncOpen) loadSync(); }, usage: loadUsage, requests: () => loadRequests(true), keys: loadKeys, pricing: loadPricing })[name]();
+  ({ accounts: loadAccounts, usage: loadUsage, requests: () => loadRequests(true), subscriptions: loadSubscriptions, keys: loadKeys, pricing: loadPricing })[name]();
 }
 document.getElementById("tabs").addEventListener("click", (e) => { if (e.target.dataset.tab) setTab(e.target.dataset.tab); });
 
@@ -155,6 +158,35 @@ function applyTheme() {
 themeSel.addEventListener("change", () => { store.set("theme", themeSel.value); applyTheme(); if (state.tab === "usage") renderChart(); });
 applyTheme();
 document.getElementById("ver").textContent = document.querySelector('meta[name="cap-version"]').content;
+
+const widgetToggle = document.getElementById("widget-toggle");
+if (widgetToggle) {
+  const error = document.getElementById("widget-error");
+  let pending = false, seq = 0;
+  async function syncWidget(enabled) {
+    if (pending) return;
+    const post = enabled !== undefined, request = ++seq;
+    if (post) pending = widgetToggle.disabled = true;
+    try {
+      const result = await api("/api/widget", { signal: AbortSignal.timeout(15000),
+        ...(post ? { method: "POST", body: JSON.stringify({ enabled }) } : {}) });
+      if (request !== seq) return;
+      widgetToggle.setAttribute("aria-checked", String(result.enabled));
+      widgetToggle.disabled = false;
+      error.hidden = true;
+    } catch (e) {
+      if (request !== seq) return;
+      error.textContent = post ? e.message : "Can't check the Windows widget. Retrying…";
+      error.hidden = false;
+      widgetToggle.disabled = !post;
+    } finally { if (post) pending = false; }
+  }
+  widgetToggle.addEventListener("click", () => syncWidget(widgetToggle.getAttribute("aria-checked") !== "true"));
+  const checkWidget = () => { if (!document.hidden) syncWidget(); };
+  document.addEventListener("visibilitychange", checkWidget);
+  setInterval(checkWidget, 15000);
+  checkWidget();
+}
 
 // ---------- accounts tab --------------------------------------------------------------
 // Draws GET /api/status. The server decides every number, label and severity; this only
@@ -314,7 +346,7 @@ function accountCard(a, now, choice) {
   let pick = null;
   if (a.current) pick = el("span", { class: "marker", "data-k": "marker", tabindex: -1 }, icon("check"), "New sessions start here");
   else if (choice) pick = el("button", { class: "btn small", "data-k": "use", "data-use": a.id, "data-tool": a.tool, "aria-label": `Use ${a.name} for new sessions`, title: "Only new sessions change. Open ones stay where they are.", text: sw && !sw.error ? "Switching…" : "Use for new sessions" });
-  else if (a.kind === "budget") pick = el("button", { class: "btn small", "data-k": "edit", "data-edit": "", "aria-label": `Edit ${a.name}`, title: "Opens the Keys tab", text: "Edit" });
+  else if (a.kind === "budget") pick = el("button", { class: "btn small", "data-k": "edit", "data-edit": "", "aria-label": `Edit ${a.name}`, title: "Opens the API Keys tab", text: "Edit" });
   const checked = a.checked_at
     ? [old ? "Numbers from " : "Checked ", timeEl(a.checked_at, ago(now - Date.parse(a.checked_at)))]
     : ["Not checked yet"];
@@ -456,6 +488,68 @@ for (const [id, field] of [["use-api", "no_api_credits"], ["use-extra", "no_usag
 // to the others. It works for any number of accounts.
 
 const PROGRAM = { claude: "Claude", codex: "Codex" };
+const subscriptions = document.getElementById("subscription-list");
+let subscriptionSeq = 0;
+async function loadSubscriptions() {
+  if (!syncOpen) loadSync();
+  const seq = ++subscriptionSeq;
+  try {
+    const accounts = await api("/api/subscriptions");
+    if (seq !== subscriptionSeq) return;
+    subscriptions.replaceChildren(...accounts.map(subscriptionForm));
+    if (!accounts.length) subscriptions.append(el("p", { class: "muted", text: "No subscriptions found." }));
+  } catch (e) { subscriptions.replaceChildren(el("p", { class: "err-text", text: e.message })); }
+}
+
+function subscriptionForm(a) {
+  const field = (label, name, value, placeholder) => el("label", { class: "grow" }, label,
+    el("input", { type: "text", name, value: value || "", required: name === "name", placeholder, spellcheck: "false" }));
+  const command = el("code", { text: `${a.tool}-auto --account ${a.aliases?.[0] || a.id}` });
+  const msg = el("span", { role: "status" });
+  const save = el("button", { type: "submit", class: "btn primary", text: "Save" });
+  const choose = el("button", { type: "button", class: "btn small", "data-default": a.id, disabled: a.current,
+    text: a.current ? "Default for new sessions" : "Make default" });
+  const form = el("form", { class: "subscription", "data-tool": a.tool, autocomplete: "off" },
+    el("div", { class: "acct-head" }, el("h3", { text: PROGRAM[a.tool] }), a.plan ? el("span", { class: "badge", text: a.plan }) : null,
+      el("span", { class: "muted", text: `ID · ${a.id}` }), choose),
+    el("div", { class: "form" }, field("Display name", "name", a.name), field("Short name", "short", a.short, "Use display name"),
+      field("Account aliases", "aliases", a.aliases?.join(", "), "e.g. home, personal"), save),
+    el("div", { class: "actions" }, command, msg));
+  function say(text, error = false) {
+    msg.className = error ? "err-text" : "ok-text";
+    msg.textContent = text;
+  }
+  form.oninput = () => say("");
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(form));
+    data.aliases = data.aliases.split(/[,\s]+/).filter(Boolean);
+    save.disabled = true;
+    try {
+      const accounts = await api("/api/subscriptions/" + encodeURIComponent(a.id), { method: "POST", body: JSON.stringify(data) });
+      const updated = accounts.find((x) => x.id === a.id);
+      command.textContent = `${a.tool}-auto --account ${updated.aliases?.[0] || a.id}`;
+      say("Saved. The original ID still works.");
+      if (!syncOpen) loadSync();
+    } catch (err) { say(err.message, true); }
+    finally { save.disabled = false; }
+  };
+  choose.onclick = async () => {
+    const buttons = subscriptions.querySelectorAll(`[data-tool="${a.tool}"] [data-default]`);
+    let current = [...buttons].find((b) => b.disabled);
+    for (const b of buttons) b.disabled = true;
+    try {
+      await postStatus("/api/routing", { current: { [a.tool]: a.id } });
+      current = choose;
+      for (const b of buttons) b.textContent = b === choose ? "Default for new sessions" : "Make default";
+      say("New sessions will use this account.");
+      if (!syncOpen) loadSync();
+    } catch (err) { say(err.message, true); }
+    finally { for (const b of buttons) b.disabled = b === current; }
+  };
+  return form;
+}
+
 let syncDoc = null; // GET /api/settings
 let syncOpen = null; // {tool, from, to: null | [accounts with changes], picked: Set, busy, error}
 let syncDone = {}; // tool -> lines about the last copy
@@ -660,6 +754,11 @@ function limitLine(id) {
   if (!rows.length) return null;
   const r = rows.reduce((x, y) => (y.percent > x.percent ? y : x));
   const name = limitLong(r.label);
+  if (a.tool === "codex" && r.id === "7d" && r.percent === 0 && r.detail) {
+    return el("span", {},
+      el("span", { class: "acct-line", text: `ChatGPT reports ${r.value} of the weekly limit used` }),
+      el("span", { class: "acct-line", text: r.detail }));
+  }
   const sev = { warning: "warn", critical: "crit" }[r.severity];
   return el("span", { class: "acct-line" }, sev ? icon(sev) : null,
     el("span", { text: r.percent >= 100 ? `${name} used up` : `${r.value} of ${name.replace(/^Weekly/, "weekly")} used` }));
@@ -803,7 +902,7 @@ function budgetBlock(b) {
     id: "budget:" + b.id, name: b.name, badge: isCredit(b) ? "Monthly credit" : "API budget",
     marker: usedUp(b) ? ["crit", "Used up"] : b.blocked ? ["warn", "Not used now"] : b.warning ? ["warn", `Running low${isCredit(b) ? "" : `, ${money(b.remaining_usd || 0)} left`}`] : null,
     parts: [{
-      text: [budgetPace(b)], time: [time, amount].filter(Boolean).join(" · "),
+      text: [budgetPace(b)], runsOut: b.runs_out, pace: b.blocked ? null : b.pace, time: [time, amount].filter(Boolean).join(" · "),
       list: spenders.length > 1 ? spenders.map((k) => [colorOf(k), k.label || k.id, money(k.spent_usd)]) : [],
       track: hasTrack(b) ? budgetTrack(b) : null }],
   };
@@ -814,6 +913,10 @@ const limitShort = (w) => { const s = w.label.replace(/^Weekly,?\s*/, "") || w.l
 const limitLong = (label) => label.replace(/, all models$/, "").replace(/, /g, " ").replace(/( limit)?$/, " limit"); // "Weekly, Fable" -> "Weekly Fable limit"
 
 function limitPace(w) {
+  if (w.id === "7d" && w.used === 0 && w.from) {
+    const start = new Date(w.from).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    return `Weekly limit reset ${start}.`;
+  }
   const full = w.blocked && (w.points || []).find((p) => p.used >= 100);
   if (full && w.measured_from && Date.parse(full.t) <= Date.parse(w.measured_from)) return "Used up."; // an estimate can't say when
   if (full) return isToday(full.t) ? `Used up today at ${hourText(full.t)}.` : `Used up on ${weekdayText(full.t)}.`;
@@ -866,16 +969,37 @@ function subscriptionBlock(l) {
       if (!g.live) return { text: [groups.length > 1 ? `${g.of.map(limitShort).join(" and ")}: no active week.` : "No active week right now. The next one starts when you use it."] };
       const ms = Date.parse(g.of[0].to) - serverNow();
       const say = (w) => { const s = limitPace(w); return named ? limitShort(w) + (s ? ": " + s[0].toLowerCase() + s.slice(1) : "") : s; };
-      return { text: named ? [] : [say(g.of[0])], list: named ? g.of.map((w, j) => [g.colors[j], say(w)]) : [], time: ms > 0 ? `Resets in ${timeLeft(ms)}` : "",
+      return { text: named ? [] : [say(g.of[0])], list: named ? g.of.map((w, j) => [g.colors[j], say(w), null, w.runs_out]) : [],
+        runsOut: g.of[0].runs_out, pace: g.of[0].blocked ? null : g.of[0].pace, time: ms > 0 ? `Resets in ${timeLeft(ms)}` : "",
         track: limitTrack(l, g.of, g.colors, `${id}/${i}`) };
     }) : [{ text: ["No numbers for its limits yet."] }],
   };
 }
 
+function forecastText(text, ts) {
+  if (!ts) return el("span", {}, ...withCode(text));
+  const detail = `Estimated to run out ${exact(ts)}`;
+  const node = el("time", { class: "forecast", datetime: ts, tabindex: 0, "aria-label": detail, text });
+  const show = (e) => showTip(e, () => [el("strong", { text: detail })]);
+  node.onpointermove = node.onfocus = show;
+  node.onpointerleave = node.onblur = hideTip;
+  node.onkeydown = (e) => { if (e.key === "Escape") hideTip(); };
+  return node;
+}
+
+function paceText(p) {
+  const active = `${count(p.sessions, "active session")}`;
+  if (!p.per_hour) return p.sessions ? active : "";
+  const rate = p.method === "recent" ? `${+p.per_hour.toFixed(2) || "<0.01"}%/h` : `${usd(p.per_hour)}/h`;
+  const basis = { recent: "Recent pace", "2h": "Last 2 hours", average: "Longer average" }[p.method];
+  return `${basis} · ${rate} · ${active}`;
+}
+
 function limitBlock(u) {
   const lines = (p) => [el("div", { class: "limit-text" },
-    ...(p.text || []).filter(Boolean).map((s) => el("p", {}, ...withCode(s))),
-    (p.list || []).length ? el("ul", { class: "per-key" }, ...p.list.map(([color, name, value]) => el("li", {}, swatch(color), el("span", { text: name }), value ? el("span", { class: "amount", text: value }) : null))) : null,
+    ...(p.text || []).filter(Boolean).map((s) => el("p", {}, forecastText(s, p.runsOut))),
+    (p.list || []).length ? el("ul", { class: "per-key" }, ...p.list.map(([color, name, value, ts]) => el("li", {}, swatch(color), forecastText(name, ts), value ? el("span", { class: "amount", text: value }) : null))) : null,
+    p.pace && paceText(p.pace) ? el("p", { class: "pace", text: paceText(p.pace) }) : null,
     p.time ? el("p", { class: "muted", text: p.time }) : null),
     p.track ? el("div", { class: "chart limit-chart", "data-track": p.track.key }) : null];
   return el("section", { class: "limit-block", "data-id": u.id },
@@ -894,7 +1018,7 @@ function renderLimits() {
   limitsShown = sig;
   const units = [...subs.map(subscriptionBlock), ...budgets.map(budgetBlock)], tracks = units.flatMap((u) => u.parts.map((p) => p.track).filter(Boolean));
   const active = document.activeElement && document.activeElement.dataset.track, pointer = limitPointer;
-  host.replaceChildren(...(units.length ? units.map(limitBlock) : [el("p", { class: "muted", text: "No subscriptions or API keys yet, so there is nothing to track. Add a key on the Keys tab." })]));
+  host.replaceChildren(...(units.length ? units.map(limitBlock) : [el("p", { class: "muted", text: "No subscriptions or API keys yet, so there is nothing to track. Add a key on the API Keys tab." })]));
   const charts = [...host.querySelectorAll(".limit-chart")], chart = (key) => charts.find((n) => n.dataset.track === key);
   for (const n of charts) drawTrack(n, tracks.find((t) => t.key === n.dataset.track));
   const focused = active && chart(active), hovered = pointer && chart(pointer.key);
@@ -903,7 +1027,7 @@ function renderLimits() {
   if (hovered) hovered.onpointermove(pointer);
   host.style.setProperty("--rows", 1 + 2 * Math.max(1, ...units.map((u) => u.parts.length))); // the heading, then a text and a chart per part
   const estimated = tracks.some((t) => t.lines.some((x) => x.measured));
-  document.getElementById("limit-sub").textContent = "How much of each limit is used. The dotted line is the pace from here on." + (estimated ? " The lighter part of a line is estimated from your sessions." : "");
+  document.getElementById("limit-sub").textContent = "Dotted lines show what happens if the current pace continues. Active sessions had requests in the last 30 minutes. Hover or focus an estimate for local time." + (estimated ? " Lighter segments are estimates from your sessions." : "");
   const tables = [subscriptionTable(tracks.filter((t) => t.key.startsWith("plan:"))), budgetTable(budgets.filter(hasTrack))].filter(Boolean);
   document.getElementById("limit-tableview").hidden = !tables.length;
   document.getElementById("limit-tables").replaceChildren(...tables.map((t) => el("div", { class: "scroll" }, t)));
@@ -1124,13 +1248,15 @@ function syncControls() {
   managed.checked = keysOnly();
   document.getElementById("managed-label").title = managed.disabled ? "“Paid by” always shows everything." : "";
   const range = document.getElementById("range");
-  const n = state.n[state.period] || DEFAULT_N[state.period];
-  range.replaceChildren(...RANGES[state.period].map((v) => el("option", { value: v, text: `Last ${v} ${state.period}s`, selected: v === n })));
+  const n = state.range || state.n[state.period] || DEFAULT_N[state.period];
+  range.replaceChildren(...RANGES[state.period].map((v) => el("option", { value: v, text: `Last ${v} ${state.period}s`, selected: v === n })),
+    ...Object.entries(DATE_RANGES).map(([v, text]) => el("option", { value: v, text, selected: v === n })));
 }
 
 async function fetchSeries() {
   const n = state.n[state.period] || DEFAULT_N[state.period], seq = ++seriesSeq;
-  const d = await api(`/api/series?period=${state.period}&n=${n}&by=${state.by}&managed=${keysOnly() ? 1 : 0}` + keyQS());
+  const range = state.range ? "range=" + state.range : "n=" + n;
+  const d = await api(`/api/series?period=${state.period}&${range}&by=${state.by}&managed=${keysOnly() ? 1 : 0}` + keyQS());
   if (seq === seriesSeq) lastSeries = d; // a slow answer to an earlier choice is dropped
 }
 async function loadSeries() {
@@ -1172,9 +1298,19 @@ document.getElementById("period").addEventListener("click", (e) => {
 document.getElementById("by").addEventListener("change", (e) => { state.by = e.target.value; store.set("by", state.by); syncControls(); loadSeries(); });
 document.getElementById("measure").addEventListener("click", (e) => {
   if (!e.target.dataset.v) return;
-  state.measure = e.target.dataset.v; store.set("measure", state.measure); syncControls(); if (lastSeries) renderSeries();
+  state.measure = e.target.dataset.v; syncControls(); if (lastSeries) renderSeries();
 });
-document.getElementById("range").addEventListener("change", (e) => { state.n[state.period] = +e.target.value; store.set("n", state.n); loadSeries(); });
+document.getElementById("range").addEventListener("change", (e) => {
+  const value = e.target.value;
+  // Calendar ranges stay fixed when switching between daily, weekly and other buckets.
+  state.range = DATE_RANGES[value] ? value : "";
+  store.set("range", state.range);
+  if (!state.range) {
+    state.n[state.period] = +value;
+    store.set("n", state.n);
+  }
+  loadSeries();
+});
 document.getElementById("managed").addEventListener("change", (e) => { state.managed = e.target.checked; store.set("managed", state.managed); loadSeries(); });
 document.getElementById("keyfilter").addEventListener("change", (e) => filterKey(e.target.value));
 
@@ -1212,7 +1348,7 @@ function renderChart() {
   const host = document.getElementById("chart");
   const { top, names } = seriesNames();
   const dim = lastSeries.by;
-  const periodWord = { day: "day", week: "week", month: "month", quarter: fiscalStart() === 1 ? "quarter" : "fiscal quarter" }[lastSeries.period];
+  const periodWord = lastSeries.period === "quarter" && fiscalStart() !== 1 ? "fiscal quarter" : lastSeries.period;
   const byValue = state.measure === "value";
   const total = sumOf(lastSeries.buckets.map((b) => b.total));
   const plan = planValue(total);
@@ -1222,7 +1358,7 @@ function renderChart() {
   document.getElementById("chart-title").textContent = byValue ? `Value per ${periodWord} at API prices` : `Spend per ${periodWord}`;
   const keySel = state.key ? keyOptions.find((k) => k.fp === state.key) : null;
   document.getElementById("chart-sub").textContent =
-    (keySel ? `${keyName(keySel.name)} · ` : "") + `${usd(measured(total))} over ${lastSeries.buckets.length} ${lastSeries.period}s · by ${dimPhrase(dim)}` +
+    (keySel ? `${keyName(keySel.name)} · ` : "") + `${usd(measured(total))} · ${rangeText(lastSeries)} · by ${dimPhrase(dim)}` +
     (!plan ? noPlanNote : byValue ? ` · cost ${usd(total.cost_usd)}` : ` · plus ${planText(plan)}`) +
     (lastSeries.period === "quarter" ? fiscalNote() : "");
 
@@ -1261,7 +1397,7 @@ function renderChart() {
     svg.append(t);
   }
   const band = iw / buckets.length;
-  const bw = Math.min(24, Math.max(3, band * 0.62));
+  const bw = Math.min(24, band * (band < 5 ? 0.9 : 0.62));
   const labelEvery = Math.ceil(buckets.length / Math.max(1, Math.floor(iw / 64)));
   buckets.forEach((b, i) => {
     const cx = m.l + band * i + band / 2;
@@ -1288,7 +1424,7 @@ function renderChart() {
     });
     // anchor label spacing on the newest bucket so it is always labeled without collisions
     if ((buckets.length - 1 - i) % labelEvery === 0) {
-      const t = sv("text", { class: "tick", x: cx, y: H - 8, "text-anchor": "middle" });
+      const t = sv("text", { class: "tick", x: Math.min(cx, W - 29), y: H - 8, "text-anchor": "middle" });
       t.textContent = shortLabel(b, lastSeries.period);
       svg.append(t);
     }
@@ -1313,6 +1449,7 @@ function renderChart() {
 }
 
 function shortLabel(b, period) {
+  if (period === "year") return b.key;
   const d = new Date(b.start);
   if (period === "day" || period === "week") return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
   if (period === "month") return d.toLocaleDateString(undefined, { month: "short", year: "2-digit" });
@@ -1344,7 +1481,7 @@ function renderSeriesTable() {
 
 function renderBreakdown() {
   const dimLabel = dimName(lastSeries.by);
-  document.getElementById("breakdown-title").textContent = `Breakdown by ${dimPhrase(lastSeries.by)} · last ${lastSeries.buckets.length} ${lastSeries.period}s`;
+  document.getElementById("breakdown-title").textContent = `${state.measure === "value" ? "Value" : "Cost"} by ${dimPhrase(lastSeries.by)} · ${rangeText(lastSeries)}`;
   const groups = [...lastSeries.groups].sort((a, b) => measured(b) - measured(a) || valueOf(b) - valueOf(a));
   const total = groups.reduce((s, g) => s + measured(g), 0);
   const { top } = seriesNames();
@@ -1840,7 +1977,7 @@ async function loadPricing() {
 }
 
 // No element may have one of these as its id: the browser would scroll to it.
-const TABS = ["accounts", "usage", "requests", "keys", "pricing"];
+const TABS = ["accounts", "usage", "requests", "subscriptions", "keys", "pricing"];
 const fromHash = location.hash.slice(1);
 setTab(TABS.includes(fromHash) ? fromHash : "accounts");
 addEventListener("hashchange", () => { const h = location.hash.slice(1); if (TABS.includes(h) && h !== state.tab) setTab(h); });
@@ -1850,4 +1987,4 @@ setInterval(() => { // sooner while older conversations are still being read, be
 }, 5000);
 setInterval(() => { if (state.tab === "keys" && !document.hidden) loadKeys(); }, 15000);
 setInterval(() => { if (state.tab === "accounts" && !document.hidden) loadAccounts(); }, 5000);
-document.addEventListener("visibilitychange", () => { if (state.tab === "accounts" && !document.hidden) { loadAccounts(); if (!syncOpen) loadSync(); } });
+document.addEventListener("visibilitychange", () => { if (state.tab === "accounts" && !document.hidden) loadAccounts(); });

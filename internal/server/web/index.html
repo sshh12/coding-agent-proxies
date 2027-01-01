@@ -21,16 +21,24 @@
     <button role="tab" data-tab="accounts" aria-selected="true">Overview</button>
     <button role="tab" data-tab="usage">Usage</button>
     <button role="tab" data-tab="requests">Requests</button>
-    <button role="tab" data-tab="keys">Keys</button>
+    <button role="tab" data-tab="subscriptions">Subscriptions</button>
+    <button role="tab" data-tab="keys">API Keys</button>
     <button role="tab" data-tab="pricing">Pricing</button>
   </nav>
-  <label class="theme">Theme
-    <select id="theme">
-      <option value="">Auto</option>
-      <option value="light">Light</option>
-      <option value="dark">Dark</option>
-    </select>
-  </label>
+  <div class="top-actions">
+    {{if .Widget}}
+    <button type="button" id="widget-toggle" role="switch" aria-checked="false" disabled
+      title="Turn the desktop panel and tray icon on or off. Turning off also pauses startup with Windows.">Windows widget</button>
+    {{end}}
+    <label class="theme">Theme
+      <select id="theme">
+        <option value="">Auto</option>
+        <option value="light">Light</option>
+        <option value="dark">Dark</option>
+      </select>
+    </label>
+  </div>
+  {{if .Widget}}<div id="widget-error" class="err-text" role="alert" hidden></div>{{end}}
 </header>
 
 <main>
@@ -53,12 +61,6 @@
       <h2>Recent switches</h2>
       <p class="sub muted">When something else started paying for your requests.</p>
       <div id="events"><p class="muted">Loading…</p></div>
-    </div>
-
-    <div class="card" id="sync-card" hidden>
-      <h2>Account settings</h2>
-      <p class="sub muted">Every account has its own settings, such as the permission mode, instructions and skills. They also apply to a conversation you move there.</p>
-      <div id="sync-list"></div>
     </div>
 
     <div class="card">
@@ -100,13 +102,14 @@
           <button data-v="week">Week</button>
           <button data-v="month">Month</button>
           <button data-v="quarter">Quarter</button>
+          <button data-v="year">Year</button>
         </div>
         <div class="seg" id="measure" role="group" aria-label="Show">
-          <button data-v="cost" title="What you paid on top of your subscriptions. Usage credits used by plain claude and codex sessions aren't in it.">Cost</button>
           <button data-v="value" title="What the same usage would cost at API prices, with your subscriptions counted too">Value</button>
+          <button data-v="cost" title="What you paid on top of your subscriptions. Usage credits used by plain claude and codex sessions aren't in it.">Cost</button>
         </div>
-        <label>Group by
-          <select id="by">
+        <label>Group chart &amp; table by
+          <select id="by" aria-controls="chart breakdown">
             <option value="account">Subscription or budget</option>
             <option value="key">Subscription or key</option>
             <option value="model">Model</option>
@@ -120,18 +123,15 @@
         <label>Key <select id="keyfilter"><option value="">All keys</option></select></label>
         <label class="check" id="managed-label"><input type="checkbox" id="managed"> Only API keys</label>
       </div>
-      <h2 id="chart-title">Spend</h2>
+      <h2 id="chart-title">Value at API prices</h2>
       <p class="sub muted" id="chart-sub"></p>
       <p class="sub muted" id="chart-note"></p>
       <div class="legend" id="legend"></div>
       <div class="chart" id="chart"></div>
       <details class="tableview">
-        <summary>Table view</summary>
+        <summary>Totals by period</summary>
         <div id="series-table"></div>
       </details>
-    </div>
-
-    <div class="card">
       <h2 id="breakdown-title">Breakdown</h2>
       <div class="scroll" id="breakdown"></div>
     </div>
@@ -143,6 +143,20 @@
       <p class="sub muted">Every request your sessions made, newest first. “Included” means your subscription covered it at no extra cost. “Other API key” means a program used its own key, not one saved here.</p>
       <div class="scroll" id="request-list"></div>
       <button id="more" class="btn">Load more</button>
+    </div>
+  </section>
+
+  <section id="tab-subscriptions" class="tab" hidden>
+    <div class="card">
+      <h2>Subscriptions</h2>
+      <p class="sub muted">Choose a default for new sessions or use <code>--account</code> with an ID, short name or alias. Separate multiple aliases with commas. Account IDs and history stay the same.</p>
+      <div id="subscription-list"><p class="muted">Loading…</p></div>
+      <p class="sub muted foot">Signed in to another account? Run <code>cap accounts detect</code> and reload this page.</p>
+    </div>
+    <div class="card" id="sync-card" hidden>
+      <h2>Account settings</h2>
+      <p class="sub muted">Every account has its own settings, such as the permission mode, instructions and skills. They also apply to a conversation you move there.</p>
+      <div id="sync-list"></div>
     </div>
   </section>
 

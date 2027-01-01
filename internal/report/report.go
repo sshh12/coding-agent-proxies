@@ -1,4 +1,4 @@
-// Package report rolls request rows up into day / week / month / quarter
+// Package report rolls request rows up into day / week / month / quarter / year
 // buckets and per-dimension breakdowns. Shared by the dashboard API and the CLI.
 package report
 
@@ -21,14 +21,15 @@ const (
 	Week    Period = "week"
 	Month   Period = "month"
 	Quarter Period = "quarter"
+	Year    Period = "year"
 )
 
 func ParsePeriod(s string) (Period, error) {
 	switch Period(s) {
-	case Day, Week, Month, Quarter:
+	case Day, Week, Month, Quarter, Year:
 		return Period(s), nil
 	}
-	return "", fmt.Errorf("period must be day, week, month or quarter (got %q)", s)
+	return "", fmt.Errorf("period must be day, week, month, quarter or year (got %q)", s)
 }
 
 // Calendar fixes the timezone and the fiscal year start (quarters are aligned to
@@ -65,6 +66,8 @@ func (c Calendar) Start(t time.Time, p Period) time.Time {
 		return time.Date(y, m, d-wd, 0, 0, 0, 0, c.Loc)
 	case Month:
 		return time.Date(y, m, 1, 0, 0, 0, 0, c.Loc)
+	case Year:
+		return time.Date(y, time.January, 1, 0, 0, 0, 0, c.Loc)
 	case Quarter:
 		off := (int(m) - int(c.FiscalStart) + 12) % 12
 		return time.Date(y, m-time.Month(off%3), 1, 0, 0, 0, 0, c.Loc)
@@ -82,6 +85,8 @@ func (c Calendar) Next(start time.Time, p Period) time.Time {
 		return start.AddDate(0, 1, 0)
 	case Quarter:
 		return start.AddDate(0, 3, 0)
+	case Year:
+		return start.AddDate(1, 0, 0)
 	}
 	panic("bad period")
 }
@@ -96,6 +101,8 @@ func (c Calendar) Key(start time.Time, p Period) string {
 	switch p {
 	case Day, Week:
 		return start.Format("2006-01-02")
+	case Year:
+		return start.Format("2006")
 	case Month:
 		return start.Format("2006-01")
 	}
@@ -110,6 +117,8 @@ func (c Calendar) Label(start time.Time, p Period) string {
 		return start.Format("Mon Jan 2")
 	case Week:
 		return "Week of " + start.Format("Jan 2")
+	case Year:
+		return start.Format("2006")
 	case Month:
 		return start.Format("Jan 2006")
 	}
@@ -314,10 +323,25 @@ func Series(rows []store.Record, c Calendar, p Period, by string, from, to time.
 	idx := map[int64]int{}
 	for s := c.Start(from, p); s.Before(to); s = c.Next(s, p) {
 		idx[s.Unix()] = len(out)
-		out = append(out, Bucket{Key: c.Key(s, p), Label: c.Label(s, p), Start: s, End: c.Next(s, p), By: map[string]*Totals{}})
+		b := Bucket{Key: c.Key(s, p), Label: c.Label(s, p), Start: s, End: c.Next(s, p), By: map[string]*Totals{}}
+		if s.Before(from) || b.End.After(to) {
+			if s.Before(from) {
+				b.Start = from
+			}
+			if b.End.After(to) {
+				b.End = to
+			}
+			if p != Year {
+				b.Label = b.Start.Format("Jan 2, 2006") + " - " + b.End.Add(-time.Nanosecond).Format("Jan 2, 2006")
+			}
+		}
+		out = append(out, b)
 	}
 	for i := range rows {
 		r := &rows[i]
+		if r.TS.Before(from) || !r.TS.Before(to) {
+			continue
+		}
 		j, ok := idx[c.Start(r.TS, p).Unix()]
 		if !ok {
 			continue

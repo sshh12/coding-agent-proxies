@@ -155,11 +155,12 @@ func ProviderOf(tool string) Provider {
 // Subscription is one signed-in plan. The local proxy never stores or renews its login: Dir is the
 // CLI's own config directory, and the CLI running there owns the login.
 type Subscription struct {
-	ID    string `json:"id"`
-	Tool  string `json:"tool"`            // claude | codex
-	Name  string `json:"name"`            // shown on cards, e.g. "Work Claude"
-	Short string `json:"short,omitempty"` // shown in tooltips, e.g. "Work"
-	Dir   string `json:"dir"`             // CLAUDE_CONFIG_DIR / CODEX_HOME
+	ID      string   `json:"id"`
+	Tool    string   `json:"tool"`              // claude | codex
+	Name    string   `json:"name"`              // shown on cards, e.g. "Work Claude"
+	Short   string   `json:"short,omitempty"`   // shown in tooltips, e.g. "Work"
+	Aliases []string `json:"aliases,omitempty"` // additional names for --account and cap use
+	Dir     string   `json:"dir"`               // CLAUDE_CONFIG_DIR / CODEX_HOME
 }
 
 // ShortName falls back to the full name.
@@ -432,6 +433,7 @@ func (d *Data) Validate() error {
 	}
 	subs := map[string]bool{}
 	dirs := map[string]string{}
+	aliases := map[string]bool{}
 	for _, s := range d.Subscriptions {
 		switch {
 		case !idRe.MatchString(s.ID):
@@ -444,6 +446,21 @@ func (d *Data) Validate() error {
 			return fmt.Errorf("subscription %q needs a name and a dir", s.ID)
 		}
 		subs[s.ID] = true
+		for _, alias := range s.Aliases {
+			key := strings.ToLower(alias)
+			if !idRe.MatchString(key) {
+				return fmt.Errorf("alias %q must start with a letter or digit and use up to 64 letters, digits, dots, underscores or hyphens", alias)
+			}
+			if aliases[key] {
+				return fmt.Errorf("duplicate account alias %q", alias)
+			}
+			for _, other := range d.Subscriptions {
+				if strings.EqualFold(alias, other.ID) || other.ID != s.ID && (strings.EqualFold(alias, other.Name) || strings.EqualFold(alias, other.Short)) {
+					return fmt.Errorf("%q is already used by account %s", alias, other.ID)
+				}
+			}
+			aliases[key] = true
+		}
 		k := s.Tool + "|" + NormPath(s.Dir)
 		if other, dup := dirs[k]; dup {
 			return fmt.Errorf("subscriptions %q and %q use the same dir", other, s.ID)
