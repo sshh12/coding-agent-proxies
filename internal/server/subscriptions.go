@@ -19,7 +19,7 @@ func (s *Server) apiSubscriptions(w http.ResponseWriter, r *http.Request) {
 	out := []map[string]any{}
 	for _, sub := range d.Subscriptions {
 		out = append(out, map[string]any{
-			"id": sub.ID, "tool": sub.Tool, "current": d.CurrentSub(sub.Tool).ID == sub.ID,
+			"id": sub.ID, "tool": sub.Tool,
 			"plan": view.Accounts[sub.ID].Plan, "name": sub.Name, "aliases": sub.Aliases,
 		})
 	}

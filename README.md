@@ -2,9 +2,9 @@
 
 **Use Claude Code and Codex without thinking about what pays for them.**
 
-`claude-auto` and `codex-auto` are the normal Claude Code and Codex, with one difference: for every
-request, a small program on your computer picks what pays. Your subscription's included usage goes first. When
-that runs out, your API keys take over, up to monthly budgets you set. The conversation just goes on.
+`apx claude` and `apx codex` launch the usual Claude Code and Codex through a local proxy.
+By default, the proxy uses your subscription first, then switches to eligible API funding up to the
+budgets you set. You can change the order for a project, a model or an entire account.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
@@ -15,29 +15,38 @@ that runs out, your API keys take over, up to monthly budgets you set. The conve
 
 ## What you get
 
-* **No more stopping at a limit.** When your weekly Fable limit is reached, the next Fable request uses an API
-  budget, while Opus stays on your subscription. When the limit resets, so does this.
+* **Fallback by model.** If Fable hits its weekly limit, its next request can use an API budget while Opus
+  stays on your subscription. Fable returns to included usage when its limit resets.
 * **Budgets for API keys.** Give one key, or several together, an amount per month. When it is used up,
   the next key takes over.
 * **Any number of accounts.** Add all your Claude and ChatGPT subscriptions, and move a conversation from one to
   another with a single key press.
 * **One place to see everything.** A dashboard and a desktop widget show what is left, what it cost, and when
   you would run out.
-* **Nothing new to learn.** All the usual options work (`claude-auto --resume`, `codex-auto exec ...`), with your
+* **Nothing new to learn.** All the usual options work (`apx claude --resume`, `apx codex exec ...`), with your
   own settings, MCP servers, plugins and conversation history.
 
 ## In the terminal
 
+```powershell
+apx claude --account work --resume
+apx codex exec "Summarize this repository"
+apx codex resume --last
 ```
-> claude-auto
-claude-auto ▸ Using Work Claude: included usage first, then the Main API budget
+
+`claude-auto` and `codex-auto` are aliases for `apx claude` and `apx codex`. Both forms accept the same
+arguments and return the same exit code. Existing scripts work as before.
+
+```
+> apx claude
+apx claude ▸ Using Work Claude: included usage, then Main API budget
 
   ... Claude Code, as always ...
 
-claude-auto ▸ This session on Work: API budget: Main, 5 requests, $0.84 · Included usage, 42 requests ($3.10 at API prices)
+apx claude ▸ This session on Work Claude: API budget: Main, 5 requests, $0.84 · Included usage, 42 requests ($3.10 at API prices)
 ```
 
-When your subscription is used up and another account still has room, you get the choice as you start or exit:
+When your subscription is used up and another account still has room, the launcher offers a handoff after exit.
 
 ```
 Work's weekly limit is used up until Wed 12:00 AM. Home has included usage left (41% used).
@@ -54,37 +63,77 @@ cd coding-agent-proxies
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1    # add -NoWidget to skip the widget
 ```
 
-This builds everything, puts the commands on your PATH, finds your logins and starts the widget. Then open a new
-terminal:
+The installer adds the commands to your PATH, finds your logins and starts the widget. Try these commands
+in a new terminal.
 
 ```powershell
-claude-auto      # or codex-auto
-cap ui           # the dashboard. Add API keys and budgets on its API Keys tab
+apx ui           # add keys and budgets on the API Keys tab
+apx claude       # start Claude Code
+apx codex        # start Codex
 ```
 
-It is useful without any API key, too: you still see all your limits and usage. To update, run `git pull` and the
+You can track subscription limits and usage without adding API keys. To update, run `git pull` and the
 install script again. Open sessions keep working.
 
-macOS and Linux: the code for the commands and the dashboard is there, but it hasn't been tested, and there is no
-installer or widget.
+The commands and dashboard are untested on macOS and Linux. The installer and widget require Windows.
 
 ## What pays for a request
 
-1. **Included usage** of the subscription your session runs on.
-2. **API budgets**, once that subscription is used up *for that model*. Your keys pay in the order you put them in,
-   each until its budget is used up.
-3. **Usage credits**, the subscription's own paid extra usage, only when nothing above is left and you have
-   turned them on with the provider.
+For a new session, apx prefers the login last used in this project if it has room without risking paid overage.
+Otherwise it picks the login for that tool with the most room across the applicable limits. Use `--account NAME`
+to override the starting login for one session. The live payment rules still apply. By default, resuming by
+conversation ID keeps the login with the latest copy.
 
-Steps 2 and 3 can each be turned off in the dashboard. A session never changes to another account by itself.
+The starter rules try these sources in order on every model request.
 
-Limits are read from the providers' own numbers: 5-hour, weekly, and per model. Early resets, promotions and a
-new plan are picked up from there, so there is nothing about your plan to set up.
+1. **Included usage** on the session's subscription.
+2. **Monthly API credit** for eligible Claude print and SDK requests.
+3. **API budgets** with a usable key for this provider, in key order.
+4. **Paid usage credits** on the session's own plan, if enabled and no other plan offers a handoff.
+
+Near a limit that could trigger a paid overage, API funding goes first. A live session keeps its login.
+The proxy reads five-hour, weekly and model-specific limits from the provider and picks up resets automatically.
+
+### Customize routing
+
+Open **Overview → Routing rules** to edit and preview the policy. `start` picks a login, `live` decides
+what pays for each request and `handoff` picks an account to offer when you exit. Moving the conversation
+requires confirmation. The first matching line for each eligible source sets its priority.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/routing-dark.png">
+  <img alt="Starter routing rules with syntax highlighting and a preview for simulating a plan limit" src="docs/images/routing-light.png">
+</picture>
+
+For example, put this line first under `live` to prefer the `company` budget for one project once the
+subscription reaches 95% usage. The remaining rules still apply if that budget can't pay.
+
+```text
+  api_budget if project = "Client App" and budget = company and plan_remaining <= 5%
+```
+
+Use the project name from **Usage → Group chart & table by → Project**. `by project` ranks logins by
+history in the current checkout, so two folders with the same name can have different preferred logins.
+
+You can also test a draft from the terminal. Preview uses local readings and sends no model requests.
+
+```powershell
+apx routing show | Set-Content -Encoding utf8 routes.txt
+# Edit routes.txt, then check the draft before applying it.
+apx routing check routes.txt
+apx routing preview claude --rules routes.txt --account work --exhausted
+apx routing preview claude --rules routes.txt --print
+apx routing preview codex --rules routes.txt --project .
+apx routing apply routes.txt
+```
+
+See the [rule reference](docs/details.md#routing-rules) and [six complete examples](docs/routing-examples.md)
+for API-first routing, project-specific accounts and reserving part of a shared budget. Clients that connect
+directly with a proxy token use API key order separately.
 
 ## The dashboard
 
-`cap ui` opens it. The **Usage** tab shows how far along every weekly limit and budget is, and where it is
-heading:
+Run `apx ui` and open **Usage** to see each weekly limit and budget alongside its projected usage.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/limits-dark.png">
@@ -116,26 +165,25 @@ dashboard, when they reset, and what is paying right now.
 Use **Windows widget** next to **Theme** in the dashboard to turn the panel and tray icon on or off.
 Turning it off also pauses automatic startup. Turning it back on restores your previous **Start with Windows** choice.
 
-Right-click the widget to choose the account for new sessions, open the dashboard, or change **Start with Windows**.
+Right-click the widget to open the dashboard or change **Start with Windows**.
 
 ### Accounts
 
 The install script finds your logins (`~/.claude`, `~/.claude-work`, `~/.codex`, ...).
-On the **Subscriptions** tab you can choose the default account for each tool, edit its display name and add
-aliases for `--account` and `cap use`. Press Enter or click **Add** for each alias, then **Save**. Aliases ignore
+On the **Subscriptions** tab you can edit display names and add aliases for `--account`.
+Press Enter or click **Add** for each alias, then **Save**. Aliases ignore
 case. Each account keeps its original ID as a permanent alias.
 
 ```powershell
-cap accounts                    # list them
-cap use home                    # start new sessions there
-claude-auto --account home      # only this session
+apx accounts                   # list them
+apx claude --account home      # only this session
 ```
 
-To add a second Claude account, sign in with a folder of its own, then let `cap` find it:
+To add a second Claude account, sign in with a folder of its own, then let `apx` find it:
 
 ```powershell
 $env:CLAUDE_CONFIG_DIR = "$HOME\.claude-work"; claude
-cap accounts detect
+apx accounts detect
 ```
 
 Every account has its own settings, such as the permission mode and your skills. **Sync settings** in the dashboard copies one
@@ -157,9 +205,9 @@ for what Anthropic lets it cover.
 ## How it works
 
 ```
-claude-auto ─┐
+apx claude ──┐
              ├──► local proxy (127.0.0.1:8484) ──► Anthropic or OpenAI
-codex-auto ──┘     │                               with your subscription's login
+apx codex ───┘     │                               with your subscription's login
                    │                               or with one of your API keys
                    ├─ picks what pays
                    ├─ passes the answer on as it arrives
@@ -168,8 +216,10 @@ codex-auto ──┘     │                               with your subscriptio
 
 The two commands start the real Claude Code or Codex and point it at the **local proxy**, a background program that
 starts by itself. It reads the limits from every response. When a request can't be paid one way, it tries the next, always
-before an answer has begun. It is a single Go program, and `cap` (short for coding agent proxies) is the command that
-manages it.
+before an answer has begun. The `apx` command (short for Agent Proxy) manages it.
+
+If you upgrade a Windows installation that already has `cap`, the installer keeps that command working
+for existing scripts. Both commands use the same settings and history.
 
 **Your data stays with you.**
 
@@ -194,9 +244,8 @@ manages it.
 
 ## More
 
-* [Details](docs/details.md): exact rules, all commands and settings, monthly credits, prices, running it on a server,
-  removing it, tests
-* `cap` without anything after it lists every command
+* [Details](docs/details.md) covers routing, commands, settings, monthly credits, prices, server setup, removal and tests.
+* `apx` without anything after it lists every command
 * Some rules for reading limits were adapted from CLIProxyAPI, T3 Code and teamclaude, and prices come from LiteLLM. See
   [NOTICE](NOTICE)
 

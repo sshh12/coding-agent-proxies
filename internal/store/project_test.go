@@ -13,7 +13,7 @@ func TestProjectRoots(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(p, ".git"), 0755); err != nil {
 			t.Fatal(err)
 		}
-		if got := repository(filepath.Join(p, "out", "tmp")); got != name {
+		if got := ProjectName(filepath.Join(p, "out", "tmp")); got != name {
 			t.Fatal(got)
 		}
 	}
@@ -24,7 +24,7 @@ func TestProjectRoots(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: ../../.git/worktrees/worker"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if repository(wt) != "app" || repository(filepath.Join(root, "gone", ".claude", "worktrees", "wf_123")) != "gone" {
+	if ProjectName(wt) != "app" || ProjectName(filepath.Join(root, "gone", ".claude", "worktrees", "wf_123")) != "gone" {
 		t.Fatal("worktree root lost")
 	}
 }

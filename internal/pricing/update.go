@@ -272,7 +272,7 @@ func Diff(oldT, newT *Table) (changed []Change, added, removed []string) {
 	return
 }
 
-// UpdateOptions controls the manual `cap pricing update` (rewrites the vendored snapshot).
+// UpdateOptions controls the manual `apx pricing update` (rewrites the vendored snapshot).
 type UpdateOptions struct {
 	Tag    string
 	MinAge time.Duration

@@ -31,7 +31,7 @@ type summary struct {
 	AsOf          time.Time       `json:"as_of"`
 }
 
-// cmdSummary prints this month's spend on cap-managed keys against the monthly budgets,
+// cmdSummary prints this month's spend on apx-managed keys against the monthly budgets,
 // split by program. It reads the keys file and the database directly, so it works without
 // the proxy and never starts it.
 func cmdSummary(args []string) int {

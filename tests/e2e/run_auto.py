@@ -1,4 +1,4 @@
-"""End-to-end tests for claude-auto / codex-auto: the real CLIs, fake providers.
+"""End-to-end tests for apx claude / apx codex and their aliases: the real CLIs, fake providers.
 
 Costs nothing and touches none of your accounts, keys or running sessions: every test gets
 its own temporary folder, made-up logins and its own copy of the local proxy on a free port.
@@ -51,7 +51,7 @@ class World:
         self.work.mkdir()
         bin = self.dir / "bin"
         bin.mkdir()
-        for n in ("cap", "claude-auto", "codex-auto"):
+        for n in ("apx", "claude-auto", "codex-auto"):
             shutil.copy(exe, bin / f"{n}.exe")
         self.bin, port = bin, free_port()
         self.base = f"http://127.0.0.1:{port}"
@@ -81,10 +81,10 @@ class World:
                                                  "tokens": self.p.tokens | {"account_id": "acc"}}))
         keys = self.dir / "keys.env"
         keys.write_text("ANTHROPIC_API_KEY=sk-ant-api03-fakefakefakefake\nOPENAI_API_KEY=sk-proj-fakefakefakefake\n")
-        self.cap("keys", "import", keys)
+        self.apx("keys", "import", keys)
         for tool, id, name in (("claude", "alt", "Alt"), ("claude", "claude", "Claude"), ("codex", "codex", "Codex")):
-            self.cap("accounts", "add", "--tool", tool, "--id", id, "--name", "My " + name, "--dir", self.dir / id)
-        self.server = subprocess.Popen([bin / "cap.exe", "serve"], env=self.env, stdout=open(self.dir / "proxy.log", "w"), stderr=subprocess.STDOUT)
+            self.apx("accounts", "add", "--tool", tool, "--id", id, "--name", "My " + name, "--dir", self.dir / id)
+        self.server = subprocess.Popen([bin / "apx.exe", "serve"], env=self.env, stdout=open(self.dir / "proxy.log", "w"), stderr=subprocess.STDOUT)
         for _ in range(100):
             try:
                 if len(self.status()["accounts"]) == 4 and all(a["checked_at"] for a in self.status()["accounts"]):
@@ -96,9 +96,9 @@ class World:
             raise RuntimeError("the proxy didn't come up: " + (self.dir / "proxy.log").read_text())
         self.p.take()
 
-    def cap(self, *args):
-        p = subprocess.run([self.bin / "cap.exe", *map(str, args)], env=self.env, capture_output=True, text=True, encoding="utf-8")
-        check(p.returncode == 0, f"cap {args}: {p.stdout}{p.stderr}")
+    def apx(self, *args):
+        p = subprocess.run([self.bin / "apx.exe", *map(str, args)], env=self.env, capture_output=True, text=True, encoding="utf-8")
+        check(p.returncode == 0, f"apx {args}: {p.stdout}{p.stderr}")
         return p.stdout
 
     def status(self):
@@ -135,11 +135,11 @@ def expect(out, text, w, who):
 # ---- one-off runs -------------------------------------------------------------------------
 
 def test_claude_order(w):
-    ask = ("claude-auto", "-p", "--model", "haiku", "ping")
+    ask = ("apx", "claude", "-p", "--model", "haiku", "ping")
     expect(w.run(*ask), "pong-from-alt", w, ["alt"])
     w.p.mode = {"alt": "spent", "claude": "spent"}
     expect(w.run(*ask), "pong-from-key", w, ["alt", "key"])
-    expect(w.run(*ask), "pong-from-key", w, ["key"])  # a used-up plan isn't asked again
+    expect(w.run(*ask), "pong-from-key", w, ["claude", "key"])  # try the remaining login on a new launch
     check(w.billing() == ["included", "key", "key"], w.billing())
 
 
@@ -147,9 +147,9 @@ def test_claude_stops_when_another_plan_has_room(w):
     w.p.mode = {"alt": "billed", "key": "broke"}
     w.run("claude-auto", "-p", "--model", "haiku", "ping")  # the request that finds out is already billed
     w.p.take()
-    out = w.run("claude-auto", "-p", "--model", "haiku", "ping")
+    out = w.run("apx", "claude", "--account", "alt", "-p", "--model", "haiku", "ping")
     expect(out, "My Claude still has included usage. To use it, run this again with --account claude.", w, ["key"])
-    expect(w.run("claude-auto", "--account", "claude", "-p", "--model", "haiku", "ping"), "pong-from-claude", w, ["claude"])
+    expect(w.run("claude-auto", "-p", "--model", "haiku", "ping"), "pong-from-claude", w, ["claude"])
 
 
 def test_claude_usage_credits_last(w):
@@ -174,7 +174,7 @@ def test_second_key_and_budget(w):
     api("POST", "/api/keys", {"provider": "anthropic", "label": "Side project", "secret": "sk-ant-api03-secondfakefake",
                               "new_budget": {"name": "Side project", "monthly_usd": 0.000001}})
     api("PUT", "/api/limits", {"monthly_usd": 0.000001})
-    ask = ("claude-auto", "-p", "--model", "haiku", "ping")
+    ask = ("apx", "claude", "-p", "--model", "haiku", "ping")
     expect(w.run(*ask), "pong-from-key", w, ["key"])
     expect(w.run(*ask), "pong-from-key", w, ["key"])
     expect(w.run(*ask), "pong-from-alt", w, ["alt"])  # both budgets are used up
@@ -196,8 +196,8 @@ def test_monthly_credit(w):
                                                   headers={"X-Cap-Admin": admin, "Content-Type": "application/json"}), timeout=10).close()
     out = w.run("claude-auto", "-p", "--model", "haiku", "ping")
     expect(out, "pong-from-key", w, ["key"])
-    check("$74.00 of $200.00 credit used" in w.cap("limit"), w.cap("limit"))
-    t = w.term("claude-auto", "--model", "haiku")
+    check("$74.00 of $200.00 credit used" in w.apx("limit"), w.apx("limit"))
+    t = w.term("apx", "claude", "--model", "haiku")
     try:
         t.wait_for(r"the\s+Ultra\s+credit\s+doesn't\s+cover\s+interactive\s+sessions", 30, where="all")
         claude_ready(t)
@@ -212,17 +212,17 @@ test_monthly_credit.mode = {"alt": "spent", "claude": "spent"}
 
 
 def test_proxy_starts_by_itself(w):
-    w.cap("stop")
-    check("not running" in w.cap("status"), "the proxy is still running")
+    w.apx("stop")
+    check("not running" in w.apx("status"), "the proxy is still running")
     try:
         expect(w.run("claude-auto", "-p", "--model", "haiku", "ping"), "pong-from-alt", w, ["alt"])
-        check("process" in w.cap("status"), "claude-auto didn't start the proxy")
+        check("process" in w.apx("status"), "claude-auto didn't start the proxy")
     finally:
-        w.cap("stop")
+        w.apx("stop")
 
 
 def test_codex_order(w):
-    ask = ("codex-auto", "exec", "--skip-git-repo-check", "-m", "gpt-6-luna", "ping")
+    ask = ("apx", "codex", "exec", "--skip-git-repo-check", "-m", "gpt-6-luna", "ping")
     expect(w.run(*ask), "pong-from-codex", w, ["codex"])
     w.p.mode = {"codex": "spent"}
     expect(w.run(*ask), "pong-from-key", w, ["codex", "key"])
@@ -233,9 +233,9 @@ def test_codex_order(w):
 # ---- the same session, interactively ----------------------------------------------------------
 
 def test_claude_session(w):
-    t = w.term("claude-auto", "--model", "haiku")
+    t = w.term("apx", "claude", "--model", "haiku")
     try:
-        t.wait_for(r"claude-auto ▸ Using My Alt: included usage first, then the Main API budget", 30, where="all")
+        t.wait_for(r"apx claude ▸ Using My Alt: included usage, then Main API budget", 30, where="all")
         claude_ready(t)
         claude_ask(t, "ping one", r"pong-from-alt")
         w.p.mode = {"alt": "spent"}
@@ -248,7 +248,7 @@ def test_claude_session(w):
         t.wait_for(r"Press s to continue this conversation on My Claude", 40, where="all")
         time.sleep(0.5)
         t.send("s")
-        t.wait_for(r"Using My Claude's included usage\. No API budget after that", 30, where="all")
+        t.wait_for(r"Using My Claude: included usage", 30, where="all")
         t.wait_for(r"ping two", 60, where="screen")  # the conversation is there
         claude_ready(t)
         claude_ask(t, "ping four", r"pong-from-claude")
@@ -262,7 +262,7 @@ def test_claude_session(w):
 
 
 def test_proxy_dies_during_a_session(w):
-    t = w.term("claude-auto", "--model", "haiku")
+    t = w.term("apx", "claude", "--model", "haiku")
     try:
         claude_ready(t)
         claude_ask(t, "ping one", r"pong-from-alt")
@@ -270,12 +270,12 @@ def test_proxy_dies_during_a_session(w):
         w.server.wait()
         w.p.mode = {"alt": "spent"}
         claude_ask(t, "ping two", r"pong-from-key")  # the session goes on by itself
-        w.cap("stop")
+        w.apx("stop")
         time.sleep(5)
-        check("not running" in w.cap("status"), "it came back after it was stopped on purpose")
+        check("not running" in w.apx("status"), "it came back after it was stopped on purpose")
     finally:
         t.kill()
-        w.cap("stop")
+        w.apx("stop")
 
 
 def test_codex_thread(w):
@@ -286,7 +286,7 @@ def test_codex_thread(w):
     expect(out, "pong-from-codex", w, ["codex"])
     thread = codex_thread(out)
     w.p.mode = {"codex": "spent"}
-    out = w.run("codex-auto", "exec", "resume", *args, thread, "ping two")
+    out = w.run("apx", "codex", "exec", "resume", *args, thread, "ping two")
     expect(out, "pong-from-key", w, ["codex", "key"])
     check(codex_thread(out) == thread, "it started a new thread")
 
@@ -301,8 +301,8 @@ def main():
     args = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     build = Path(tempfile.mkdtemp(prefix="auto-e2e-build-"))
-    exe = build / "cap.exe"
-    subprocess.run([GO, "build", "-o", str(exe), "./cmd/cap"], cwd=ROOT, check=True)
+    exe = build / "apx.exe"
+    subprocess.run([GO, "build", "-o", str(exe), "./cmd/apx"], cwd=ROOT, check=True)
 
     def one(fn):
         t0, w, err = time.time(), None, ""

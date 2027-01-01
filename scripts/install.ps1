@@ -3,8 +3,8 @@
   Build everything in this repo and install it into <repo>\bin (on your user PATH).
 
 .DESCRIPTION
-  - Builds one Go program and installs it as cap, claude-auto and codex-auto (it acts on its
-    own file name), and AIUsageWidget from widget\.
+  - Builds apx and its claude-auto and codex-auto aliases from the same Go program.
+  - Builds AIUsageWidget from widget\.
   - Nothing is stopped or replaced until all of it has compiled.
   - Works while sessions are open: running .exe files are renamed aside and cleaned up on the
     next install. The local proxy restarts, so open sessions pause for a few seconds.
@@ -34,25 +34,31 @@ try {
     $version = "$rev+" + (Get-Date -Format 'yyyyMMddHHmmss')
 
     New-Item -ItemType Directory -Force $bin | Out-Null
-    $tmp = Join-Path $bin 'cap.new.exe'
+    $tmp = Join-Path $bin 'apx.new.exe'
     Write-Host "building $version"
-    & $go build -trimpath -ldflags "-s -w -X github.com/sshh12/coding-agent-proxies/internal/buildinfo.Version=$version" -o $tmp ./cmd/cap
+    & $go build -trimpath -ldflags "-s -w -X github.com/sshh12/coding-agent-proxies/internal/buildinfo.Version=$version" -o $tmp ./cmd/apx
     if ($LASTEXITCODE -ne 0) { throw "go build failed" }
 
     $widget = Join-Path $bin 'AIUsageWidget.exe'
     $widgetNew = Join-Path $bin 'widget.new'
     if (-not $NoWidget) { & (Join-Path $root 'widget\build.ps1') -Out $widgetNew | Out-Null }
 
-    # Stop the running proxy (it drains in-flight streams first).
-    $cap = Join-Path $bin 'cap.exe'
-    if (-not $NoRestart -and (Test-Path $cap)) { & $cap stop | Out-Host }
+    # Keep older scripts and running launchers on the same build when upgrading.
+    $apx = Join-Path $bin 'apx.exe'
+    $previous = Join-Path $bin 'cap.exe'
+    $programs = @('apx.exe', 'claude-auto.exe', 'codex-auto.exe')
+    if (Test-Path -LiteralPath $previous -PathType Leaf) { $programs += 'cap.exe' }
+    if (-not $NoRestart) {
+        if (Test-Path -LiteralPath $apx) { & $apx stop | Out-Host }
+        elseif (Test-Path -LiteralPath $previous) { & $previous stop | Out-Host }
+    }
 
     # Clean up binaries left aside by earlier installs (skips ones still running).
     Get-ChildItem $bin -Filter '*.old-*' -ErrorAction SilentlyContinue | ForEach-Object {
         try { Remove-Item $_.FullName -Force -ErrorAction Stop } catch {}
     }
     $stamp = Get-Date -Format 'yyyyMMddHHmmss'
-    foreach ($name in 'cap.exe', 'claude-auto.exe', 'codex-auto.exe') {
+    foreach ($name in $programs) {
         $dest = Join-Path $bin $name
         if (Test-Path $dest) {
             try { Remove-Item $dest -Force -ErrorAction Stop }
@@ -76,12 +82,12 @@ try {
 
     $envFile = Join-Path $secrets 'keys.env'
     if (Test-Path $envFile) {
-        & $cap keys import $envFile | Out-Host
+        & $apx keys import $envFile | Out-Host
         Write-Host "keys imported into secrets\keys.json - you can delete secrets\keys.env"
     }
 
     # Not while an older proxy keeps running: it can't read the file this may upgrade.
-    if (-not $NoRestart) { & $cap accounts detect | Out-Host }
+    if (-not $NoRestart) { & $apx accounts detect | Out-Host }
 
     # The dashboard checks for the widget executable when the proxy starts.
     if (-not $NoWidget) {
@@ -97,8 +103,8 @@ try {
         Remove-Item $widgetNew -Recurse -Force
     }
 
-    if (-not $NoRestart) { & $cap start | Out-Host }
-    & $cap status | Out-Host
+    if (-not $NoRestart) { & $apx start | Out-Host }
+    & $apx status | Out-Host
 
     if (-not $NoWidget) {
         if (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'AIUsageWidget\disabled')) {

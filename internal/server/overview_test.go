@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sshh12/coding-agent-proxies/internal/keystore"
+	"github.com/sshh12/coding-agent-proxies/internal/proxy"
 	"github.com/sshh12/coding-agent-proxies/internal/report"
 	"github.com/sshh12/coding-agent-proxies/internal/store"
 )
@@ -190,7 +191,7 @@ func TestEditKeysWhileRouting(t *testing.T) {
 				case <-stop:
 					return
 				default:
-					e.srv.plans.Decide(d.Subscriptions[0], "claude-opus-5-5", true, "")
+					e.srv.proxy.Select(context.Background(), &d, proxy.Session{Tool: "claude", Account: "alt", Model: "claude-opus-5-5"}, nil)
 				}
 			}
 		}()

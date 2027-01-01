@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -35,8 +34,7 @@ type viewFile struct {
 	Token string `json:"token"`
 }
 
-// WidgetFile tells the widget where the proxy is. Its token is only for reading the status
-// and choosing accounts.
+// WidgetFile tells the widget where the proxy is. Its token only allows status and refresh.
 func WidgetFile() string { return filepath.Join(paths.DataDir(), "widget.json") }
 
 func loadViewToken() (string, error) {
@@ -106,16 +104,15 @@ func (s *Server) status(ctx context.Context) statusDoc {
 	doc := statusDoc{
 		Schema: 1, Now: now, Version: buildinfo.String(), Started: s.started,
 		Routes: []statusRoute{}, Accounts: []statusAccount{}, Events: []statusEvent{},
-		Routing: statusRouting{NoAPICredits: d.Routing.NoAPICredits, NoUsageCredits: d.Routing.NoUsageCredits},
 	}
 	for _, tool := range []string{keystore.ToolClaude, keystore.ToolCodex} {
-		cur := d.CurrentSub(tool)
-		if cur == nil {
+		subs := d.Subs(tool)
+		if len(subs) == 0 {
 			continue
 		}
-		doc.Routes = append(doc.Routes, s.route(tool, cur, v, now))
-		for _, sub := range d.Subs(tool) {
-			doc.Accounts = append(doc.Accounts, s.planCard(ctx, sub, v.Accounts[sub.ID], sub.ID == cur.ID, now))
+		doc.Routes = append(doc.Routes, s.route(tool, &d, v, now))
+		for _, sub := range subs {
+			doc.Accounts = append(doc.Accounts, s.planCard(ctx, sub, v.Accounts[sub.ID], now))
 		}
 	}
 	doc.Accounts = append(doc.Accounts, s.budgetCards(ctx, &d, now)...)
@@ -125,8 +122,8 @@ func (s *Server) status(ctx context.Context) statusDoc {
 	return doc
 }
 
-func (s *Server) route(tool string, cur *keystore.Subscription, v plan.View, now time.Time) statusRoute {
-	r := statusRoute{Tool: tool, Command: tool + "-auto", Current: cur.ID, CurrentName: cur.Name, Source: "idle"}
+func (s *Server) route(tool string, d *keystore.Data, v plan.View, now time.Time) statusRoute {
+	r := statusRoute{Tool: tool, Command: "apx " + tool, Source: "idle"}
 	l, ran := v.Last[tool]
 	if ran {
 		r.LastUsed, r.Model = timePtr(l.TS), l.Model
@@ -134,14 +131,9 @@ func (s *Server) route(tool string, cur *keystore.Subscription, v plan.View, now
 			r.Source, r.SourceName = l.Source, l.Label
 		}
 	}
-	model := ""
-	if r.Source != "idle" {
-		model = l.Model
-	}
-	if o := s.plans.Offer(*cur, model); o.Spent != nil {
-		r.Note = fmt.Sprintf("%s's %s is used up until %s.", cur.Name, o.Spent.Window, plan.When(o.Spent.Until, now))
-		if o.Other != nil {
-			r.Note += " " + o.Other.Name + " has room."
+	if sub := d.Sub(l.Sub); sub != nil && r.Source != "idle" {
+		if sp := v.Accounts[l.Sub].Usage(l.Model, now).Spent; sp != nil {
+			r.Note = fmt.Sprintf("%s's %s is used up until %s.", sub.Name, sp.Window, plan.When(sp.Until, now))
 		}
 	}
 	return r
@@ -165,10 +157,10 @@ func bar(id, label string, pct float64, sev string, reset time.Time) statusRow {
 	return statusRow{Type: "bar", ID: id, Label: label, Percent: ptr(min(max(pct, 0), 100)), Value: pctText(pct), Severity: sev, ResetsAt: timePtr(reset)}
 }
 
-func (s *Server) planCard(ctx context.Context, sub keystore.Subscription, a plan.Account, current bool, now time.Time) statusAccount {
+func (s *Server) planCard(ctx context.Context, sub keystore.Subscription, a plan.Account, now time.Time) statusAccount {
 	c := statusAccount{
 		ID: sub.ID, Kind: "plan", Tool: sub.Tool, Name: sub.Name,
-		Plan: a.Plan, Current: current, Status: "ok", Note: a.Note, CheckedAt: timePtr(a.Checked), Severity: "normal", Rows: []statusRow{},
+		Plan: a.Plan, Status: "ok", Note: a.Note, CheckedAt: timePtr(a.Checked), Severity: "normal", Rows: []statusRow{},
 	}
 	switch a.Problem {
 	case "signin", "apikey":
@@ -369,7 +361,7 @@ func (s *Server) budgetCards(ctx context.Context, d *keystore.Data, now time.Tim
 			c.Status, c.Note = "blocked", "Used up. Nothing is billed to it until it resets."
 		case off:
 			c.Note = "Its keys are turned off."
-		case c.Note == "" && !st.Covers(true):
+		case c.Note == "" && st.Credit != nil:
 			c.Note = "Only pays for claude -p and the Agent SDK, not for interactive sessions."
 		}
 		out = append(out, c)
@@ -386,98 +378,4 @@ func (s *Server) apiStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) apiRefresh(w http.ResponseWriter, r *http.Request) {
 	s.plans.Hurry("")
 	writeJSON(w, 200, s.status(r.Context()))
-}
-
-// apiRouting chooses the account new sessions start on. The two spending switches need
-// the dashboard's admin token.
-func (s *Server) apiRouting(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Current        map[string]string `json:"current"`
-		NoAPICredits   *bool             `json:"no_api_credits"`
-		NoUsageCredits *bool             `json:"no_usage_credits"`
-	}
-	if err := readJSON(r, &in); err != nil {
-		writeJSON(w, 400, map[string]string{"error": err.Error()})
-		return
-	}
-	if (in.NoAPICredits != nil || in.NoUsageCredits != nil) && s.roleOf(r) < roleAdmin {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
-		return
-	}
-	err := s.keys.Update(func(d *keystore.Data) error {
-		for tool, id := range in.Current {
-			if err := d.SetCurrent(tool, id); err != nil {
-				return err
-			}
-		}
-		if in.NoAPICredits != nil {
-			d.Routing.NoAPICredits = *in.NoAPICredits
-		}
-		if in.NoUsageCredits != nil {
-			d.Routing.NoUsageCredits = *in.NoUsageCredits
-		}
-		return nil
-	})
-	if err != nil {
-		writeJSON(w, 400, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, 200, s.status(r.Context()))
-}
-
-// apiAuto tells a launcher how its session's account is doing, before and after a run.
-func (s *Server) apiAuto(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	d := s.keys.Data()
-	sub := d.Sub(q.Get("sub"))
-	if sub == nil {
-		writeJSON(w, 404, map[string]string{"error": "no such account"})
-		return
-	}
-	var out AutoInfo
-	if run, ok := s.plans.Run(q.Get("run")); ok {
-		out.Session, out.Model = run.Session, run.Model
-	}
-	o := s.plans.Offer(*sub, out.Model)
-	if o.Spent != nil {
-		out.Spent = fmt.Sprintf("%s's %s is used up until %s", sub.Name, o.Spent.Window, plan.When(o.Spent.Until, time.Now()))
-	}
-	out.Extra = o.Extra
-	if o.Other != nil {
-		out.Other, out.OtherName, out.OtherUsed = o.Other.ID, o.Other.Name, o.Used
-	}
-	once := q.Get("once") == "1" // `claude -p`
-	switch k, spent := s.proxy.ChooseKey(&d, keystore.ProviderOf(sub.Tool), sub.Tool == keystore.ToolClaude && !once, time.Now()); {
-	case d.Routing.NoAPICredits:
-		out.Credits = "turned off in the dashboard"
-	case k == nil:
-		out.Credits = "no API key is set up"
-	case len(spent) > 0:
-		var why []string
-		for _, st := range spent {
-			if p := st.Problem(!once); !slices.Contains(why, p) {
-				why = append(why, p)
-			}
-		}
-		out.Credits = strings.Join(why, " and ")
-	default:
-		fp := keystore.Fingerprint(k.Secret)
-		st := s.limits.Status(fp, time.Now())
-		out.Credits, out.Budget, out.Kind = s.plans.KeyProblem(fp), st.Name, st.Kind
-	}
-	writeJSON(w, 200, out)
-}
-
-// AutoInfo is GET /api/auto.
-type AutoInfo struct {
-	Session   string  `json:"session"` // the CLI's conversation id
-	Model     string  `json:"model"`
-	Spent     string  `json:"spent"` // "" = the account has included usage left
-	Other     string  `json:"other"` // account id with room, "" = none
-	OtherName string  `json:"other_name"`
-	OtherUsed float64 `json:"other_used"`
-	Budget    string  `json:"budget"`  // the API budget that pays after the plan
-	Kind      string  `json:"kind"`    // monthly | credit
-	Credits   string  `json:"credits"` // why no API budget can pay, "" = Budget does
-	Extra     bool    `json:"extra"`   // the plan is used up and usage credits pay after the API budgets
 }

@@ -155,6 +155,46 @@ func TestCarryCodexSession(t *testing.T) {
 	}
 }
 
+func TestStartRefusal(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(409)
+		fmt.Fprint(w, `{"error":"No login matched."}`)
+	}))
+	defer srv.Close()
+	_, err := startInfo(&session{target: Target{BaseURL: srv.URL}}, keystore.Subscription{})
+	if err == nil || err.Error() != "No login matched." || calls != 1 {
+		t.Fatal(err, calls)
+	}
+}
+
+func TestResumeOwner(t *testing.T) {
+	for _, tool := range []autoTool{claudeAuto, codexAuto} {
+		a, b := t.TempDir(), t.TempDir()
+		subs := []keystore.Subscription{{ID: "a", Dir: a}, {ID: "b", Dir: b}}
+		file := filepath.Join("projects", "C--x", sid+".jsonl")
+		if tool.tool == keystore.ToolCodex {
+			file = filepath.Join("sessions", "2026", "12", "31", "rollout-stamp-"+sid+".jsonl.zst")
+		}
+		put(t, "latest", b, file)
+		if got := resumeOwner(tool, subs, sid); got.ID != "b" {
+			t.Fatal(got)
+		}
+		if _, err := os.Stat(filepath.Join(a, file)); !os.IsNotExist(err) {
+			t.Fatal("copied on lookup")
+		}
+		put(t, "older", a, file)
+		old := time.Now().Add(-time.Hour)
+		if err := os.Chtimes(filepath.Join(a, file), old, old); err != nil {
+			t.Fatal(err)
+		}
+		if got := resumeOwner(tool, subs, sid); got.ID != "b" {
+			t.Fatal(got)
+		}
+	}
+}
+
 // Resuming on the account a conversation came from picks up what was added elsewhere.
 func TestBringSession(t *testing.T) {
 	a, b, c := t.TempDir(), t.TempDir(), t.TempDir()
@@ -307,7 +347,7 @@ func TestStartNeedsAnswer(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		w.Write([]byte(`{"spent":"used up"}`))
+		w.Write([]byte(`{"account":"new","spent":"used up"}`))
 	}))
 	defer ts.Close()
 	s := &session{target: Target{BaseURL: ts.URL}}
@@ -315,7 +355,7 @@ func TestStartNeedsAnswer(t *testing.T) {
 		t.Error("an account added just now:", in, err)
 	}
 	calls, answerFrom = 0, 100
-	if _, err := startInfo(s, keystore.Subscription{ID: "alt"}); err == nil || !strings.Contains(err.Error(), "cap restart") {
+	if _, err := startInfo(s, keystore.Subscription{ID: "alt"}); err == nil || !strings.Contains(err.Error(), "apx restart") {
 		t.Error("old proxy:", err)
 	}
 }
@@ -345,8 +385,8 @@ func TestDetectAccounts(t *testing.T) {
 		t.Fatal(ids(added), err)
 	}
 	d := ks.Data()
-	if c := d.CurrentSub(keystore.ToolClaude); c.ID != "claude-alt" || c.Name != "Claude Alt" || len(c.Aliases) == 0 || c.Aliases[0] != "alt" {
-		t.Errorf("the extra plan should be used first: %+v", c)
+	if c := d.Sub("claude-alt"); c.ID != "claude-alt" || c.Name != "Claude Alt" || len(c.Aliases) == 0 || c.Aliases[0] != "alt" {
+		t.Errorf("incorrect alias for detected plan: %+v", c)
 	}
 	if added, _ = DetectAccounts(ks); len(added) != 0 {
 		t.Errorf("added again: %q", ids(added))

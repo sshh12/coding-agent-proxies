@@ -206,6 +206,50 @@ td .swatch { margin-right: 6px; vertical-align: -1px; }
 .form label.grow { flex: 1 1 280px; }
 .form[hidden] { display: none; }
 .actions { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+
+.rules [hidden] { display: none; }
+.rules .card-head .muted, .rules .actions { font-size: 12px; }
+.rules .sub { margin: 4px 0 14px; color: var(--ink-2); }
+.rules-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(285px, 1fr); gap: 22px; }
+#rules-code, #rules-input {
+  border: 1px solid var(--grid); border-radius: 8px; width: 100%; margin: 0;
+  background: var(--plane); color: var(--ink); padding: 13px 14px;
+  font: 13px/1.6 ui-monospace, "Cascadia Mono", Consolas, monospace;
+  overflow: auto; tab-size: 2; max-height: 66vh;
+}
+#rules-input { resize: vertical; }
+#rules-code { counter-reset: line; }
+.rule-line { display: block; min-height: 1.6em; }
+.rule-line::before {
+  content: counter(line); counter-increment: line; display: inline-block; text-align: right;
+  width: 2ch; margin-right: 2ch; padding-right: 1.5ch; border-right: 1px solid var(--grid);
+  color: var(--muted); user-select: none;
+}
+.rule-line .phase { color: var(--s1); font-weight: 700; }
+.rule-line .source { color: var(--ink); font-weight: 600; }
+.rule-line .keyword { color: var(--s7); }
+.rule-line .comment { color: var(--ink-2); font-style: italic; }
+.rules-guide { min-width: 0; font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
+.rules-guide dl { margin: 0; }
+.rules-guide dt, .rules-guide strong { color: var(--ink); font-weight: 600; }
+.rules-guide dd { margin: 1px 0 10px; }
+.rules-guide summary { cursor: pointer; color: var(--ink); }
+.rules .actions { flex-wrap: wrap; }
+#rules-preview { border-top: 1px solid var(--grid); padding-top: 5px; margin-top: 14px; }
+#rules-preview input[type="text"] { width: 100%; margin-top: 8px; }
+#rules-preview select { max-width: 100%; }
+#rules-preview label:not([hidden]) { display: inline-flex; align-items: center; gap: 4px; }
+#rules-preview input[type="checkbox"] { margin: 0; accent-color: var(--accent); }
+#routing-msg:empty { display: none; }
+#rules-decision:not(:empty), #routing-msg:not(:empty) { margin: 10px 0 0; font-size: 13px; }
+#rules-decision strong { display: inline-block; min-width: 65px; }
+.rule-note { margin-top: 5px; }
+@media (max-width: 800px) {
+  .rules-grid { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  #rules-code, #rules-input { padding: 10px 6px; font-size: 12px; }
+  .rule-line { padding-left: 5ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .rule-line::before { margin-left: -5ch; margin-right: 1ch; padding-right: 1ch; }
+}
 .result { width: 100%; margin: 4px 0 0; font-size: 13px; min-height: 1em; }
 .row-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 dl.meta { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; font-size: 13px; margin: 8px 0 16px; }
@@ -263,7 +307,6 @@ dl.meta dd { margin: 0; overflow-wrap: anywhere; }
 .acct-head h3 { font-size: 15px; font-weight: 600; margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .acct-head > .marker, .acct-head > .btn { margin-left: auto; }
 .marker { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--ink-2); border-radius: 6px; padding: 2px 0; }
-.marker:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .acct-sub { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; margin: 0 0 8px; font-size: 12.5px; }
 
 .usage-row + .usage-row { margin-top: 8px; }
@@ -293,9 +336,6 @@ dl.meta dd { margin: 0; overflow-wrap: anywhere; }
 .events .reason { color: var(--ink-2); }
 .events .model { text-align: right; }
 
-.setting { display: flex; gap: 8px; align-items: flex-start; padding: 4px 0; width: fit-content; }
-.setting input { margin: 3px 0 0; accent-color: var(--accent); }
-.setting input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .sync + .sync { border-top: 1px solid var(--grid); margin-top: 10px; padding-top: 10px; }
 .sync-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-height: 30px; }

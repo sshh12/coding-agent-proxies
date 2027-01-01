@@ -22,10 +22,9 @@ type settingsTool struct {
 }
 
 type settingsAccount struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Current bool   `json:"current"`
-	Error   string `json:"error,omitempty"` // its settings can't be read
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Error string `json:"error,omitempty"` // its settings can't be read
 
 	// Only when another account's settings would be copied here.
 	Changes []settings.Change `json:"changes,omitempty"`
@@ -35,9 +34,8 @@ type settingsAccount struct {
 
 // settingsOf reads the settings of every account of a program.
 func settingsOf(d *keystore.Data, tool string) (accts []settingsAccount, sets []*settings.Set) {
-	cur := d.CurrentSub(tool)
 	for _, sub := range d.Subs(tool) {
-		a := settingsAccount{ID: sub.ID, Name: sub.Name, Current: cur != nil && cur.ID == sub.ID}
+		a := settingsAccount{ID: sub.ID, Name: sub.Name}
 		set, err := settings.Load(tool, sub.Dir)
 		if err != nil {
 			a.Error = err.Error()

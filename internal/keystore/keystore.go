@@ -23,6 +23,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sshh12/coding-agent-proxies/internal/routing"
 )
 
 type Provider string
@@ -103,15 +105,15 @@ type Client struct {
 }
 
 type Data struct {
-	Version       int               `json:"version"`
-	Budgets       []Budget          `json:"budgets"` // never empty; the first is the default
-	Keys          []Key             `json:"keys"`    // in the order they are used, per provider
-	Clients       []Client          `json:"clients"`
-	AdminToken    string            `json:"admin_token"`
-	Retired       []RetiredKey      `json:"retired_keys,omitempty"`
-	Subscriptions []Subscription    `json:"subscriptions,omitempty"` // in order of preference
-	Current       map[string]string `json:"current,omitempty"`       // tool -> subscription new sessions use
-	Routing       Routing           `json:"routing"`
+	Version       int             `json:"version"`
+	Budgets       []Budget        `json:"budgets"` // never empty; the first is the default
+	Keys          []Key           `json:"keys"`    // in the order they are used, per provider
+	Clients       []Client        `json:"clients"`
+	AdminToken    string          `json:"admin_token"`
+	Retired       []RetiredKey    `json:"retired_keys,omitempty"`
+	Subscriptions []Subscription  `json:"subscriptions,omitempty"`
+	Rules         string          `json:"routing_rules"`
+	Policy        *routing.Policy `json:"-"`
 }
 
 // v1 is what a version 1 file had instead of budgets: named profiles that picked one key
@@ -159,7 +161,7 @@ type Subscription struct {
 	ID      string   `json:"id"`
 	Tool    string   `json:"tool"`    // claude | codex
 	Name    string   `json:"name"`    // shown on cards, e.g. "Work Claude"
-	Aliases []string `json:"aliases"` // names for --account and cap use, including the stable ID
+	Aliases []string `json:"aliases"` // names for --account, including the stable ID
 	Dir     string   `json:"dir"`     // CLAUDE_CONFIG_DIR / CODEX_HOME
 }
 
@@ -167,32 +169,10 @@ func (s Subscription) HasAlias(name string) bool {
 	return slices.ContainsFunc(s.Aliases, func(a string) bool { return strings.EqualFold(a, name) })
 }
 
-// SetCurrent chooses the subscription new sessions of a tool start on.
-func (d *Data) SetCurrent(tool, id string) error {
-	if s := d.Sub(id); s == nil || s.Tool != tool {
-		return fmt.Errorf("no %s account called %q", tool, id)
-	}
-	next := map[string]string{tool: id}
-	for k, v := range d.Current { // copied: callers share the map
-		if k != tool {
-			next[k] = v
-		}
-	}
-	d.Current = next
-	return nil
-}
-
 // LoginCommand is the command that opens the CLI on this login.
-func (s Subscription) LoginCommand() string { return s.Tool + "-auto --account " + s.ID }
+func (s Subscription) LoginCommand() string { return "apx " + s.Tool + " --account " + s.ID }
 
-// Routing tunes claude-auto and codex-auto. The zero value is the default behaviour:
-// plan allowance, then the API budgets, then the plan's paid usage credits.
-type Routing struct {
-	NoAPICredits   bool `json:"no_api_credits,omitempty"`   // never fall back to an API key
-	NoUsageCredits bool `json:"no_usage_credits,omitempty"` // never spend a plan's paid usage credits
-}
-
-// Subs lists a tool's subscriptions in order of preference.
+// Subs lists subscriptions for one tool.
 func (d *Data) Subs(tool string) []Subscription {
 	var out []Subscription
 	for _, s := range d.Subscriptions {
@@ -207,20 +187,6 @@ func (d *Data) Subs(tool string) []Subscription {
 func (d *Data) Sub(id string) *Subscription {
 	for i := range d.Subscriptions {
 		if d.Subscriptions[i].ID == id {
-			return &d.Subscriptions[i]
-		}
-	}
-	return nil
-}
-
-// CurrentSub is the subscription new sessions of a tool start on: the chosen one, else
-// the first in the list.
-func (d *Data) CurrentSub(tool string) *Subscription {
-	if s := d.Sub(d.Current[tool]); s != nil && s.Tool == tool {
-		return s
-	}
-	for i := range d.Subscriptions {
-		if d.Subscriptions[i].Tool == tool {
 			return &d.Subscriptions[i]
 		}
 	}
@@ -343,8 +309,12 @@ func randToken(prefix string) string {
 }
 
 func newData() Data {
+	policy, err := routing.Parse(routing.Default)
+	if err != nil {
+		panic(err)
+	}
 	return Data{
-		Version:    2,
+		Version: 3, Rules: routing.Default, Policy: policy,
 		Budgets:    []Budget{{ID: "main", Name: "Main"}},
 		Clients:    []Client{{Name: "local", Token: randToken("cap_")}},
 		AdminToken: randToken("capadm_"),
@@ -354,9 +324,6 @@ func newData() Data {
 // normalize fills in missing structure; it reports whether anything was added.
 func (d *Data) normalize() bool {
 	changed := false
-	if d.Version != 2 {
-		d.Version, changed = 2, true
-	}
 	if len(d.Budgets) == 0 {
 		d.Budgets, changed = []Budget{{ID: "main", Name: "Main"}}, true
 	}
@@ -385,8 +352,13 @@ func (d *Data) normalize() bool {
 	return changed
 }
 
-// Validate checks referential integrity so a bad edit never takes the proxy down.
-func (d *Data) Validate() error {
+// validate checks references and compiles the rules once before publishing them.
+func (d *Data) validate() error {
+	policy, err := routing.Parse(d.Rules)
+	if err != nil {
+		return fmt.Errorf("routing rules: %w", err)
+	}
+	d.Policy = policy
 	budgets := map[string]bool{}
 	for _, b := range d.Budgets {
 		switch {
@@ -476,6 +448,7 @@ func (d *Data) clone() Data {
 	b, _ := json.Marshal(d)
 	var c Data
 	_ = json.Unmarshal(b, &c)
+	c.Policy = d.Policy
 	return c
 }
 
@@ -651,6 +624,10 @@ func (s *Store) load() error {
 	// Read the former short name once, then save only the canonical aliases.
 	var file struct {
 		Data
+		Routing struct {
+			NoAPI   bool `json:"no_api_credits"`
+			NoExtra bool `json:"no_usage_credits"`
+		} `json:"routing"`
 		Subscriptions []struct {
 			Subscription
 			Short string `json:"short"`
@@ -679,8 +656,25 @@ func (s *Store) load() error {
 	if d.Version >= 2 && len(d.Budgets) == 0 { // else a typo would remove every limit
 		return fmt.Errorf("%s: \"budgets\" is missing", s.path)
 	}
+	// Never enable a form of spending the user had disabled before rules.
+	if d.Version < 3 {
+		if d.Rules == "" {
+			d.Rules = routing.Default
+			if file.Routing.NoAPI || file.Routing.NoExtra {
+				lines := strings.Split(d.Rules, "\n")
+				lines = slices.DeleteFunc(lines, func(line string) bool {
+					source, _, _ := strings.Cut(strings.TrimSpace(line), " ")
+					return file.Routing.NoAPI && (source == routing.Credit || source == routing.Budget) || file.Routing.NoExtra && source == routing.Extra
+				})
+				d.Rules = strings.Join(lines, "\n")
+			}
+		}
+		d.Version, migrated = 3, true
+	} else if d.Version != 3 {
+		return fmt.Errorf("unsupported configuration version %d", d.Version)
+	}
 	changed := d.normalize() || upgraded || migrated
-	if err := d.Validate(); err != nil {
+	if err := d.validate(); err != nil {
 		return fmt.Errorf("%s: %w", s.path, err)
 	}
 	if upgraded { // the version before can't read the new file
@@ -780,7 +774,7 @@ func (s *Store) Update(fn func(d *Data) error) error {
 	}
 	d.retireMissing(&s.data)
 	d.normalize()
-	if err := d.Validate(); err != nil {
+	if err := d.validate(); err != nil {
 		return err
 	}
 	old := s.data

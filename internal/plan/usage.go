@@ -18,7 +18,7 @@ import (
 	"github.com/sshh12/coding-agent-proxies/internal/keystore"
 )
 
-// Login is what cap reads from a CLI's login file. cap never writes that file and never
+// Login is what apx reads from a CLI's login file. apx never writes that file and never
 // renews a token: the CLI that owns the login does both.
 type Login struct {
 	Token        string

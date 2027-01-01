@@ -1,11 +1,5 @@
-// Command cap is the coding-agent proxy: a local (or deployable) streaming proxy
-// that routes Claude Code and Codex through specific API keys and records usage.
-//
-// The same binary is installed under several names; it dispatches on its own name:
-//
-//	cap.exe         management CLI (serve, status, ui, usage, keys, pricing)
-//	claude-auto.exe Claude Code on your plan, then your API budgets
-//	codex-auto.exe  Codex on your plan, then your API budgets
+// Command apx launches Claude Code and Codex through the local proxy
+// and manages the proxy, its routing rules and usage reports.
 package main
 
 import (
@@ -37,57 +31,67 @@ import (
 )
 
 func main() {
-	name := strings.ToLower(strings.TrimSuffix(filepath.Base(os.Args[0]), filepath.Ext(os.Args[0])))
-	if os.Getenv("CAP_MODE") == "cap" {
-		name = "cap"
+	args := os.Args[1:]
+	if os.Getenv("CAP_MODE") != "apx" {
+		args = expandAlias(os.Args[0], args)
 	}
+	os.Exit(apxMain(args))
+}
+
+// The standalone launcher names are aliases. Prepend only the subcommand
+// so flags, prompts, -- delimiters and exit codes follow exactly one path.
+func expandAlias(exe string, args []string) []string {
+	name := strings.TrimSuffix(strings.ToLower(filepath.Base(exe)), ".exe")
 	switch name {
-	case "claude-auto":
-		os.Exit(launcher.RunClaudeAuto(os.Args[1:]))
-	case "codex-auto":
-		os.Exit(launcher.RunCodexAuto(os.Args[1:]))
+	case "claude-auto", "codex-auto":
+		return append([]string{strings.TrimSuffix(name, "-auto")}, args...)
 	}
-	os.Exit(capMain(os.Args[1:]))
+	return args
 }
 
 const usageText = `See what your Claude Code and Codex sessions use, and choose what pays for it.
 
 Start a session
-  claude-auto [claude args]    Claude Code on your plan. When it's used up: your API budgets, then usage credits
-  codex-auto  [codex args]     the same for Codex
-      --account NAME           use this account instead of the usual one
+  apx claude [claude args]     Claude Code using your routing rules
+  apx codex  [codex args]      the same for Codex
+      --account NAME           override the start rules for this launch
+  claude-auto and codex-auto are aliases for apx claude and apx codex.
 
 See usage
-  cap ui                       open the dashboard
-  cap usage [--period day|week|month|quarter|year] [--by model|key|project|client] [--n N] [--key KEY]
-  cap summary [--json]         this month's spend on API keys, by program
+  apx ui                       open the dashboard
+  apx usage [--period day|week|month|quarter|year] [--by model|key|project|client] [--n N] [--key KEY]
+  apx summary [--json]         this month's spend on API keys, by program
 
 Accounts, keys and budget
-  cap accounts                 list your plans (detect | add | rename | remove)
-  cap use <account>            start new claude-auto or codex-auto sessions on this account
-  cap keys list | import <file.env> | test [key-id]
-  cap limit [show] | set AMOUNT [BUDGET] | off [BUDGET]   monthly API budgets. Applies at once
+  apx accounts                 list your plans (detect | add | rename | remove)
+  apx routing [show | check FILE | apply FILE | preview TOOL]    manage routing rules
+  apx keys list | import <file.env> | test [key-id]
+  apx limit [show] | set AMOUNT [BUDGET] | off [BUDGET]   monthly API budgets. Applies at once
 
 The local proxy: the background program that sessions go through. It starts by itself
-  cap status | start | stop | restart
-  cap serve                    run it in this window
+  apx status | start | stop | restart
+  apx serve                    run it in this window
 
 Prices
-  cap pricing info | check | accept | rollback | show <model> | reprice [--all]
-  cap pricing update [--tag vX.Y.Z] [--dry-run]     for development: update the built-in price list
+  apx pricing info | check | accept | rollback | show <model> | reprice [--all]
+  apx pricing update [--tag vX.Y.Z] [--dry-run]     for development: update the built-in price list
 
-  cap version
+  apx version
 
 Quarters are calendar quarters. If your fiscal year starts in another month, set CAP_FISCAL_START_MONTH (1-12).
 `
 
-func capMain(args []string) int {
+func apxMain(args []string) int {
 	if len(args) == 0 {
 		fmt.Print(usageText)
 		return 0
 	}
 	cmd, rest := args[0], args[1:]
 	switch cmd {
+	case "claude":
+		return launcher.RunClaudeAuto(rest)
+	case "codex":
+		return launcher.RunCodexAuto(rest)
 	case "serve":
 		return cmdServe(rest)
 	case "start":
@@ -109,8 +113,8 @@ func capMain(args []string) int {
 		return cmdKeys(rest)
 	case "accounts", "account":
 		return cmdAccounts(rest)
-	case "use":
-		return cmdUse(rest)
+	case "routing":
+		return cmdRouting(rest)
 	case "limit", "limits":
 		return cmdLimit(rest)
 	case "summary":
@@ -217,7 +221,7 @@ func cmdStatus() int {
 	fmt.Printf("version      %s\nfolder       %s\nkeys         %s\ndatabase     %s\n", buildinfo.String(), paths.Root(), paths.KeysFile(), paths.DBFile())
 	h, err := launcher.Health(t.BaseURL)
 	if err != nil {
-		fmt.Printf("local proxy  not running. It starts by itself with your next session, or run `cap start` (%s)\n", t.BaseURL)
+		fmt.Printf("local proxy  not running. It starts by itself with your next session, or run `apx start` (%s)\n", t.BaseURL)
 		return 0
 	}
 	fmt.Printf("local proxy  %s (process %d, version %s)\ndashboard    %s/\n", t.BaseURL, h.PID, h.Version, t.BaseURL)
@@ -413,10 +417,10 @@ func cmdKeys(args []string) int {
 				fmt.Printf("  %-18s %-9s %-22s %s  retired %s  fp %s\n", r.ID, r.Provider, r.Label, r.Hint, r.RetiredAt.Local().Format("2006-01-02"), r.FP)
 			}
 		}
-		fmt.Printf("\nThe first key with money left in its budget pays. Change keys and budgets with `cap ui`, or in %s\n", ks.Path())
+		fmt.Printf("\nDirect API calls use key order. Auto sessions follow routing rules. Change keys and budgets with `apx ui`, or in %s\n", ks.Path())
 	case "import":
 		if len(args) != 1 {
-			return die(fmt.Errorf("usage: cap keys import <file.env>"))
+			return die(fmt.Errorf("usage: apx keys import <file.env>"))
 		}
 		added, err := ks.ImportEnv(args[0])
 		if err != nil {
@@ -498,7 +502,7 @@ func cmdPricing(args []string) int {
 			fmt.Printf("auto     enabled=%v every %s, releases older than %s · next check %s\n", a.Enabled, a.Interval, a.MinAge, a.NextCheck.Local().Format("Jan 2 15:04"))
 			fmt.Printf("last     %v (%v)\n", a.State["last_result"], a.State["last_check"])
 			if p, ok := a.State["pending"].(map[string]any); ok {
-				fmt.Printf("HELD     %v needs review: %v\n         accept with `cap pricing accept`\n", p["tag"], p["reasons"])
+				fmt.Printf("HELD     %v needs review: %v\n         accept with `apx pricing accept`\n", p["tag"], p["reasons"])
 			}
 		}
 	case "check", "accept", "rollback":
@@ -518,7 +522,7 @@ func cmdPricing(args []string) int {
 		}
 	case "show":
 		if len(args) < 2 {
-			return die(fmt.Errorf("usage: cap pricing show <model>"))
+			return die(fmt.Errorf("usage: apx pricing show <model>"))
 		}
 		pt, err := loadPricing()
 		if err != nil {

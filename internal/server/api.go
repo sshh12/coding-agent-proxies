@@ -41,7 +41,9 @@ func (s *Server) routesAPI(m *http.ServeMux) {
 	m.HandleFunc("GET /api/limits", s.guard(roleClient, s.apiLimits))
 	m.HandleFunc("GET /api/status", s.guard(roleView, s.apiStatus))
 	m.HandleFunc("POST /api/refresh", s.guard(roleView, s.apiRefresh))
-	m.HandleFunc("POST /api/routing", s.guard(roleView, s.apiRouting))
+	m.HandleFunc("GET /api/routing", s.guard(roleAdmin, s.apiRouting))
+	m.HandleFunc("POST /api/routing", s.guard(roleAdmin, s.apiRouting))
+	m.HandleFunc("POST /api/routing/preview", s.guard(roleAdmin, s.apiAuto))
 	m.HandleFunc("GET /api/auto", s.guard(roleClient, s.apiAuto))
 	m.HandleFunc("PUT /api/limits", s.guard(roleAdmin, s.apiLimitsPut))
 	// writes: admin only (custom header => cross-site requests can't forge them)
@@ -419,8 +421,8 @@ func (s *Server) setCredit(d *keystore.Data, b *keystore.Budget, raw *json.RawMe
 	}
 	if in.Account != "" {
 		sub := d.Sub(in.Account)
-		if sub == nil {
-			return httpError{400, "no such subscription"}
+		if sub == nil || sub.Tool != keystore.ToolClaude {
+			return httpError{400, "choose a Claude subscription"}
 		}
 		c.Plan = s.plans.View().Accounts[sub.ID].Plan
 	}
@@ -570,7 +572,9 @@ func (s *Server) keysView(ctx context.Context) map[string]any {
 		default:
 			v.WhyNot = s.plans.KeyProblem(fp)
 		}
-		if k.Provider == keystore.Anthropic && !budget[k.Budget].Covers(true) {
+		if k.Provider != keystore.Anthropic && budget[k.Budget].Credit != nil {
+			v.WhyNot = "monthly credits only cover Anthropic"
+		} else if budget[k.Budget].Credit != nil {
 			v.PaysFor = "claude -p and the Agent SDK"
 		}
 		keys = append(keys, v)

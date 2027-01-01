@@ -63,12 +63,65 @@
       <div id="events"><p class="muted">Loading…</p></div>
     </div>
 
-    <div class="card">
-      <h2>Settings</h2>
-      <p class="sub muted">Included usage of your subscription pays first, then your API budgets in the order of their keys, then that subscription's usage credits (paid extra usage).</p>
-      <label class="setting"><input type="checkbox" id="use-api" checked><span>Use API budgets when a subscription runs out</span></label>
-      <label class="setting"><input type="checkbox" id="use-extra" checked><span>Allow usage credits when everything else runs out</span></label>
-      <p class="result" id="routing-msg" role="status"></p>
+    <div class="card rules">
+      <div class="card-head">
+        <h2>Routing rules</h2>
+        <span class="muted">Claude Code &amp; Codex</span>
+        <button id="rules-edit" class="btn" disabled>Edit rules</button>
+      </div>
+      <p class="sub muted">Each login or payment source takes its first matching rule. Earlier lines take priority. Use <code>--account</code> to override the starting login for one session.</p>
+      <div class="rules-grid">
+        <div>
+          <pre id="rules-code" tabindex="0" aria-label="Saved routing rules">Loading rules...</pre>
+          <textarea id="rules-input" aria-label="Routing rules" spellcheck="false" autocomplete="off" wrap="off" hidden></textarea>
+          <div class="actions" id="rules-actions" hidden>
+            <button id="rules-save" class="btn primary">Save rules</button>
+            <button id="rules-cancel" class="btn">Cancel</button>
+            <span class="muted">Saves apply to the next request.</span>
+          </div>
+          <div id="routing-msg" role="status"></div>
+        </div>
+        <div class="rules-guide">
+          <dl>
+            <dt>Start</dt><dd>Pick a login for this tool. <code>by project</code> prefers the last login used here. <code>project = "app"</code> matches the project name in Usage. <code>remaining</code> ranks by the tightest applicable limit.</dd>
+            <dt>Live</dt><dd>Pick what pays for each request. The login stays fixed. <code>eligible(api_credit)</code> checks this tool, request type, key health and budget.</dd>
+            <dt>Handoff</dt><dd>Find another login with room. Interactive sessions ask before moving on exit. Use <code>off</code> to skip this check, which can allow paid usage credits.</dd>
+          </dl>
+          <details>
+            <summary>Syntax and examples</summary>
+            <p>Rank high to low with <code>by</code>. Use <code>if</code> with <code>and</code> and <code>not</code> to combine tests. <code>unless</code> takes one test. Start comments with <code>#</code>.</p>
+            <p><code>login if project = "client app" and account = work</code><br>
+              <code>api_budget if project = "client app" and budget = team</code><br>
+              <code>api_budget if plan_remaining &lt;= 5%</code><br>
+              <code>api_credit if tool = claude</code><br>
+              <code>api_budget by usd_left if runway &gt; 2h</code><br>
+              <code>included if remaining &gt;= 5%</code><br>
+              <code>usage_credits if tool = claude and not handoff</code></p>
+            <p>The starter rules list <code>included</code> twice so a plan near its limit can still pay if the API cannot. Each source is considered once per evaluation. <code>account</code>, <code>key</code> and <code>budget</code> match IDs. <code>model</code> matches the model name exactly.</p>
+            <p>Use <code>eligible(...)</code> with any live source. Monthly API credit covers Claude print and SDK requests only. Usage credits are paid extras on the signed-in plan.</p>
+            <p><code>near_limit</code> flags possible overage from 98% of a five-hour limit or 99% of a longer one. <code>runway</code> estimates time left at the recent pace. Missing estimates fail comparisons. Use <code>plan_remaining</code> and <code>plan_runway</code> to check the active login while evaluating a budget or handoff.</p>
+            <p>Inspect a project from its folder with <code>apx routing preview claude</code>.</p>
+          </details>
+          <form id="rules-preview">
+            <div class="actions">
+              <select aria-label="Preview tool" name="tool">
+                <option value="claude">Claude interactive</option>
+                <option value="print">Claude print</option>
+                <option value="codex">Codex</option>
+              </select>
+              <select name="sub" aria-label="Preview account"><option value="">Automatic login</option></select>
+              <button class="btn" disabled>Preview</button>
+            </div>
+            <input name="cwd" type="text" placeholder="Project name or folder (optional)" aria-label="Project folder" spellcheck="false">
+            <input name="model" type="text" placeholder="Model (optional)" aria-label="Preview model" spellcheck="false">
+            <div class="actions">
+              <label><input type="checkbox" name="exhausted" value="1"> Simulate plan limit</label>
+              <label><input type="checkbox" name="fast" value="1"> Claude fast mode</label>
+            </div>
+            <div id="rules-decision" role="status"></div>
+          </form>
+        </div>
+      </div>
     </div>
     <p class="sr-only" id="acc-live" aria-live="polite"></p>
   </section>
@@ -149,9 +202,9 @@
   <section id="tab-subscriptions" class="tab" hidden>
     <div class="card">
       <h2>Subscriptions</h2>
-      <p class="sub muted">Use aliases with <code>--account</code> or <code>cap use</code>. Press Enter or click Add for each alias, then Save. Locked aliases are permanent account IDs.</p>
+      <p class="sub muted">Use aliases with <code>--account</code>. Press Enter or click Add for each alias, then Save. Locked aliases are permanent account IDs.</p>
       <div id="subscription-list"><p class="muted">Loading…</p></div>
-      <p class="sub muted foot">Signed in to another account? Run <code>cap accounts detect</code> and reload this page.</p>
+      <p class="sub muted foot">Signed in to another account? Run <code>apx accounts detect</code> and reload this page.</p>
     </div>
     <div class="card" id="sync-card" hidden>
       <h2>Account settings</h2>
@@ -176,13 +229,13 @@
     </div>
     <div class="card">
       <h2>API keys</h2>
-      <p class="sub muted">Listed in the order they're used. The first key that is on and has budget left pays.</p>
+      <p class="sub muted">Key order breaks ties within each funding source. The routing rules on Overview decide which source to try first.</p>
       <div id="key-list"><p class="muted">Loading…</p></div>
       <p class="sub muted keys-path" id="keys-path"></p>
     </div>
     <div class="card">
       <h2>Add a key</h2>
-      <p class="sub muted">Keys are used from top to bottom. When a key's budget is used up, the next key pays.</p>
+      <p class="sub muted">Choose a budget for this key. Multiple keys can draw on the same budget.</p>
       <form id="add-key" class="form" autocomplete="off">
         <label>Provider
           <select name="provider"><option value="anthropic">Anthropic (Claude)</option><option value="openai">OpenAI (Codex)</option></select>

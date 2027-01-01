@@ -1,4 +1,4 @@
-// Package launcher implements claude-auto and codex-auto: the normal Claude Code and Codex,
+// Package launcher implements apx claude and apx codex: the normal Claude Code and Codex,
 // with their model traffic going through the local proxy.
 package launcher
 
@@ -123,20 +123,20 @@ func keepServer(t Target, every time.Duration) (stop func()) {
 	return func() { close(done) }
 }
 
-// capExe finds cap.exe next to the running binary (claude-auto.exe is a copy of it).
-func capExe() (string, []string) {
+// apxExe finds apx.exe next to the running binary (claude-auto.exe is a copy of it).
+func apxExe() (string, []string) {
 	self, _ := os.Executable()
 	dir := filepath.Dir(self)
-	for _, name := range []string{"cap.exe", "cap"} {
+	for _, name := range []string{"apx.exe", "apx"} {
 		p := filepath.Join(dir, name)
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
 			return p, nil
 		}
 	}
-	return self, []string{"CAP_MODE=cap"}
+	return self, []string{"CAP_MODE=apx"}
 }
 
-// StartDetached launches `cap serve` as a background process that outlives the
+// StartDetached launches `apx serve` as a background process that outlives the
 // terminal, logging to data/logs/cap.log.
 func StartDetached() error {
 	if err := os.MkdirAll(filepath.Dir(paths.LogFile()), 0o700); err != nil {
@@ -147,7 +147,7 @@ func StartDetached() error {
 		return err
 	}
 	defer logf.Close()
-	exe, extraEnv := capExe()
+	exe, extraEnv := apxExe()
 	build := func() *exec.Cmd {
 		cmd := exec.Command(exe, "serve")
 		cmd.Env = append(append(os.Environ(), extraEnv...), "CAP_HOME="+paths.Root())
@@ -168,6 +168,8 @@ func StartDetached() error {
 	return cmd.Process.Release()
 }
 
+type policyRefusal struct{ error }
+
 func getJSON(t Target, path string, v any) error {
 	req, _ := http.NewRequest("GET", t.BaseURL+path, nil)
 	req.Header.Set("Authorization", "Bearer "+t.Token)
@@ -177,7 +179,14 @@ func getJSON(t Target, path string, v any) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("%s: %s", path, resp.Status)
+		var problem struct{ Error string }
+		if json.NewDecoder(resp.Body).Decode(&problem) == nil && problem.Error != "" {
+			if resp.StatusCode == http.StatusConflict {
+				return policyRefusal{errors.New(problem.Error)}
+			}
+			return errors.New(problem.Error)
+		}
+		return fmt.Errorf("%s: %s", req.URL.Path, resp.Status)
 	}
 	return json.NewDecoder(resp.Body).Decode(v)
 }
@@ -196,7 +205,7 @@ func isTerminal(f *os.File) bool {
 }
 
 // prog is the command being run, which is who messages are from.
-var prog = "cap"
+var prog = "apx"
 
 func say(format string, a ...any) {
 	if quiet() || !isTerminal(os.Stderr) {
@@ -233,7 +242,9 @@ type session struct {
 	target   Target
 	runID    string
 	cwd      string
+	model    string
 	once     bool // `claude -p`
+	resume   bool // continuing without an explicit conversation ID
 }
 
 func newSession(tool string, prov keystore.Provider, args []string) (*session, []string, error) {

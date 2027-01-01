@@ -45,7 +45,7 @@ func TestTracker(t *testing.T) {
 	if !main.Blocked || main.SpentUSD != 8 || side.Blocked || side.SpentUSD != 150 {
 		t.Fatalf("budgets must not mix:\n%+v\n%+v", main, side)
 	}
-	if msg := Refusal([]Status{main, side}, true); !strings.Contains(msg, "Main, $8.00 of $8.00 spent; Side, $150.00 of $200.00 spent in Nov 2026") {
+	if msg := Refusal([]Status{main, side}, keystore.Anthropic, true); !strings.Contains(msg, "Main, $8.00 of $8.00 spent; Side, $150.00 of $200.00 spent in Nov 2026") {
 		t.Fatal(msg)
 	}
 	d.Budgets[0].MonthlyUSD = usd(10) // applies at once

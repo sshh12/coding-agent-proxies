@@ -1,5 +1,5 @@
 // Package history reads token counts from the conversation logs that Claude Code and Codex
-// keep, so usage outside claude-auto and codex-auto shows up in the reports too. Only the
+// keep, so usage outside apx claude and apx codex shows up in the reports too. Only the
 // answer's id, time, model, token counts and folder are taken. The text is skipped.
 package history
 

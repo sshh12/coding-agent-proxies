@@ -46,10 +46,10 @@ func TestCredit(t *testing.T) {
 	if s.Kind != "credit" || s.SpentUSD != 80 || *s.RemainingUSD != 120 || s.Blocked || !s.To.Equal(expires) || s.Month != "Dec 16 – Jan 16" || s.Credit.AccountName != "My Claude" {
 		t.Fatalf("%+v %+v", s, s.Credit)
 	}
-	if s.Problem(false) != "" || s.Problem(true) != "the Ultra credit doesn't cover interactive sessions" {
-		t.Errorf("%q %q", s.Problem(false), s.Problem(true))
+	if s.Problem(keystore.Anthropic, false) != "" || s.Problem(keystore.Anthropic, true) != "the Ultra credit doesn't cover interactive sessions" {
+		t.Errorf("%q %q", s.Problem(keystore.Anthropic, false), s.Problem(keystore.Anthropic, true))
 	}
-	if m := tr.Status(fp("a"), now); m.SpentUSD != 7 || m.Problem(true) != "" {
+	if m := tr.Status(fp("a"), now); m.SpentUSD != 7 || m.Problem(keystore.Anthropic, true) != "" {
 		t.Errorf("the other budget: %+v", m)
 	}
 	tr.Observe(now, fp("b"), 117.9)
@@ -57,7 +57,7 @@ func TestCredit(t *testing.T) {
 		t.Errorf("%+v", s)
 	}
 	tr.Observe(now, fp("b"), 0.2) // the last $2 stay unused
-	if s = see(); !s.Blocked || s.Problem(false) != "the Ultra credit is used up" || tr.Status(fp("a"), now).SpentUSD != 7 {
+	if s = see(); !s.Blocked || s.Problem(keystore.Anthropic, false) != "the Ultra credit is used up" || tr.Status(fp("a"), now).SpentUSD != 7 {
 		t.Errorf("%+v", s)
 	}
 	// A new calendar month changes nothing for it.

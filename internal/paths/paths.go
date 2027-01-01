@@ -1,8 +1,8 @@
-// Package paths resolves where cap keeps its secrets, database and logs.
+// Package paths resolves where apx keeps its secrets, database and logs.
 //
 // Layout (relative to the install root, normally the repo checkout):
 //
-//	bin/       cap.exe, claude-auto.exe, codex-auto.exe
+//	bin/       apx.exe, claude-auto.exe, codex-auto.exe
 //	secrets/   keys.json  (API keys + local tokens; gitignored)
 //	data/      usage.db, logs, generated CLI settings (gitignored)
 package paths

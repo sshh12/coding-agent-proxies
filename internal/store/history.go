@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS history (
   service_tier TEXT NOT NULL, speed TEXT NOT NULL, inference_geo TEXT NOT NULL,
   value_usd REAL NOT NULL, priced INTEGER NOT NULL
 ) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_project_history ON history(provider, session_id, account, ts) WHERE model != '' AND model != 'codex-auto-review';
+
 CREATE INDEX IF NOT EXISTS idx_history_ts ON history(ts);
 CREATE TABLE IF NOT EXISTS history_files (path TEXT PRIMARY KEY, pos INTEGER NOT NULL, mark TEXT NOT NULL, project TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS limit_readings (

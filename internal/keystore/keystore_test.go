@@ -77,10 +77,7 @@ func TestMigrateAccountAliases(t *testing.T) {
 				t.Fatalf("migrated %s: %+v", id, sub)
 			}
 		}
-		if d.CurrentSub(ToolClaude).ID != "work" {
-			t.Fatal("default changed")
-		}
-		if b, err := os.ReadFile(path); err != nil || strings.Contains(string(b), `"short"`) {
+		if b, err := os.ReadFile(path); err != nil || strings.Contains(string(b), `"short"`) || strings.Contains(string(b), `"current"`) {
 			t.Fatal("old field left on disk")
 		}
 	}
@@ -173,5 +170,33 @@ func TestBudgetOf(t *testing.T) {
 	}
 	if _, err := d.AddBudget("side PROJECT", nil); err == nil {
 		t.Error("two budgets with one name")
+	}
+}
+
+func TestMigrateRouting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "keys.json")
+	original := `{"version":2,"budgets":[{"id":"main","name":"Main"}],"routing":{"no_api_credits":true,"no_usage_credits":true},"current":{"claude":"work"}}`
+	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		ks, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := ks.Data()
+		if d.Policy == nil || d.Version != 3 || strings.Contains(d.Rules, "  api_") || strings.Contains(d.Rules, "  usage_credits") {
+			t.Fatal("spending opt-out lost", d.Rules)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil || strings.Contains(string(b), `"current"`) || strings.Contains(string(b), `"routing"`) {
+			t.Fatal("obsolete fields persisted")
+		}
+	}
+	if err := os.WriteFile(path, []byte(`{"version":3,"budgets":[{"id":"main"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(path); err == nil {
+		t.Fatal("missing routing rules must not silently enable spending")
 	}
 }

@@ -191,7 +191,7 @@ func (a *AutoUpdater) Check(ctx context.Context) (AutoState, error) {
 	changes, added, removed := Diff(cur, newBase)
 	if reasons := a.anomalies(cur, newBase, changes, removed); len(reasons) > 0 {
 		a.state.Pending = &Pending{Tag: tag, Commit: commit, SHA256: snap.Meta.UpstreamSHA256, Reasons: reasons, Changes: changes, Found: time.Now().UTC()}
-		a.state.LastResult = fmt.Sprintf("%s held for review (%d reason(s)) — accept it in the dashboard or with `cap pricing accept`", tag, len(reasons))
+		a.state.LastResult = fmt.Sprintf("%s held for review (%d reason(s)) — accept it in the dashboard or with `apx pricing accept`", tag, len(reasons))
 		return a.state, nil
 	}
 	if err := a.install(snap, cur.Meta.Tag, len(changes), len(added), len(removed), "auto"); err != nil {

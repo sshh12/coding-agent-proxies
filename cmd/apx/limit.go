@@ -31,13 +31,13 @@ func cmdLimit(args []string) int {
 	case sub == "set" && len(args) > 0:
 		v, perr := strconv.ParseFloat(strings.TrimPrefix(args[0], "$"), 64)
 		if perr != nil || v < 0 {
-			return die(fmt.Errorf("the budget must be a dollar amount, for example `cap limit set 200`"))
+			return die(fmt.Errorf("the budget must be a dollar amount, for example `apx limit set 200`"))
 		}
 		err = put(&v, args[1:])
 	case sub == "off" || sub == "clear" || sub == "unset":
 		err = put(nil, args)
 	default:
-		fmt.Fprintln(os.Stderr, "usage: cap limit [show] | set AMOUNT [BUDGET] | off [BUDGET]")
+		fmt.Fprintln(os.Stderr, "usage: apx limit [show] | set AMOUNT [BUDGET] | off [BUDGET]")
 		return 2
 	}
 	if err != nil {

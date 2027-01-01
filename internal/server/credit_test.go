@@ -96,7 +96,7 @@ func TestCreditOnlyPaysForWhatItCovers(t *testing.T) {
 		resp := e.do(t, "GET", "/api/auto?sub=alt"+once, map[string]string{"Authorization": "Bearer " + e.clientTok}, "")
 		_ = json.NewDecoder(resp.Body).Decode(&in)
 		resp.Body.Close()
-		if (once == "") != (in.Budget == "") || (once == "") != strings.Contains(in.Credits, "interactive") {
+		if (once == "") != (len(in.Payments) == 0) || (once == "") != strings.Contains(strings.Join(in.Skipped, " "), "interactive") {
 			t.Errorf("%q: %+v", once, in)
 		}
 	}

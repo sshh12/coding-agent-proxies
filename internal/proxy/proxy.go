@@ -8,13 +8,12 @@
 //	                               -> launcher route: <launch> is base64url JSON
 //	                                  carrying the client token, cwd and run id
 //
-// Sessions started by claude-auto or codex-auto name their subscription in the launch
+// Sessions started by apx claude or apx codex name their subscription in the launch
 // context (in the path, or in the X-Cap-Auto header) and are handled in auto.go.
 //
-// A request is "managed" when it presents a cap client token — as its API key
+// A request is "managed" when it presents an apx client token — as its API key
 // (x-api-key / Bearer) or inside a launcher route. Managed requests have whatever
-// credential they carried replaced by the real API key
-// (explicit, else the project rule matching cwd, else default). Any other request
+// credential they carried replaced by an eligible provider key. Any other request
 // is forwarded untouched ("passthrough"), so tools an agent runs that inherit the
 // proxy base URL keep using their own keys.
 //
@@ -68,7 +67,7 @@ type Launch struct {
 	Run    string `json:"r,omitempty"`
 	Cwd    string `json:"c,omitempty"`
 	Client string `json:"k,omitempty"`
-	Sub    string `json:"s,omitempty"` // subscription id: this is a claude-auto / codex-auto session
+	Sub    string `json:"s,omitempty"` // subscription id: this is a apx claude / apx codex session
 	Ask    bool   `json:"a,omitempty"` // someone is at the keyboard, so the launcher can offer a switch afterwards
 }
 
@@ -131,7 +130,8 @@ type Proxy struct {
 	Transport        http.RoundTripper
 	AllowPassthrough bool
 	Metrics          *Metrics
-	Limiter          Limiter       // optional monthly budgets for the API keys
+	Limiter          Limiter // optional monthly budgets for the API keys
+	Runways          func(context.Context, *keystore.Data, string, time.Time) map[string]*float64
 	Plans            *plan.Tracker // subscriptions, for auto sessions
 	ChatGPT          *url.URL      // where a ChatGPT login's requests go
 	StrikeGap        time.Duration // tests only: how far apart rate limits count, instead of the wait asked for
@@ -146,14 +146,6 @@ type Limiter interface {
 	Status(fp string, now time.Time) limits.Status
 	// Observe records a finished request's cost.
 	Observe(ts time.Time, fp string, cost float64)
-}
-
-// budgetProblem says why a key's budget can't pay for a request, or "". app: see appSession.
-func (p *Proxy) budgetProblem(k *keystore.Key, app bool, now time.Time) string {
-	if p.Limiter == nil {
-		return ""
-	}
-	return p.Limiter.Status(keystore.Fingerprint(k.Secret), now).Problem(app)
 }
 
 var claudeUA = regexp.MustCompile(`^claude-cli/\S+ \(([^)]*)\)`)
@@ -179,7 +171,7 @@ func (p *Proxy) ChooseKey(d *keystore.Data, prov keystore.Provider, app bool, no
 	seen := map[string]bool{}
 	for _, k := range keys {
 		if p.Limiter != nil {
-			if st := p.Limiter.Status(keystore.Fingerprint(k.Secret), now); st.Problem(app) != "" {
+			if st := p.Limiter.Status(keystore.Fingerprint(k.Secret), now); st.Problem(prov, app) != "" {
 				if !seen[st.ID] {
 					seen[st.ID] = true
 					spent = append(spent, st)
@@ -410,7 +402,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		k, spent := p.ChooseKey(&data, prov, appSession(r), start)
 		rec.Managed = true
 		if k == nil {
-			msg := "No " + providerName(prov) + " API key is set up. Add one in the dashboard (run `cap ui`)."
+			msg := "No " + providerName(prov) + " API key is set up. Add one in the dashboard (run `apx ui`)."
 			writeProviderError(w, prov, http.StatusUnauthorized, "authentication_error", msg)
 			rec.Status, rec.Error = http.StatusUnauthorized, msg
 			p.finish(&rec, start)
@@ -420,7 +412,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rec.Billing = store.BillingKey
 		rec.KeyID, rec.KeyLabel, rec.KeyFP, rec.KeyHint = k.ID, k.Name(), keystore.Fingerprint(k.Secret), keystore.Mask(k.Secret)
 		if len(spent) > 0 && generates(r, rt.Rest) {
-			rec.Status = writeLimitError(w, prov, rec.Client, limits.Refusal(spent, appSession(r)))
+			rec.Status = writeLimitError(w, prov, rec.Client, limits.Refusal(spent, prov, appSession(r)))
 			rec.Error = "monthly API budget reached"
 			p.finish(&rec, start)
 			return

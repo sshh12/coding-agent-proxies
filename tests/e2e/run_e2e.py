@@ -1,7 +1,7 @@
-"""End-to-end tests for claude-auto / codex-auto with your real plans.
+"""End-to-end tests for apx claude / apx codex with your real plans.
 
 Drives the real CLIs, including their interactive screens through a Windows pseudo-console,
-and checks what the local proxy recorded. Uses the accounts that new sessions start on and
+and checks what the local proxy recorded. Uses the routing rules and
 cheap models (Haiku 5.5, GPT-6 Luna). Needs a plan with included usage left. The installed
 proxy is used as it is: nothing is stopped or changed.
 
@@ -67,10 +67,12 @@ def codex_thread(stdout):
 
 
 def home(tool):
-    """Environment for the plain CLI on the account that new sessions start on."""
+    """Use the same project-aware login for the native CLI."""
     d = json.loads(KEYS.read_text(encoding="utf-8"))
-    subs = [s for s in d["subscriptions"] if s["tool"] == tool]
-    cur = next((s for s in subs if s["id"] == d.get("current", {}).get(tool)), subs[0])
+    code, out, err = run([exe("apx"), "routing", "preview", tool, "--json"], WORK / "resume")
+    check(code == 0, err)
+    account = json.loads(out)["account"]
+    cur = next(s for s in d["subscriptions"] if s["id"] == account)
     if Path(cur["dir"]) == HOME / f".{tool}":
         return {}
     return {{"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}[tool]: cur["dir"]}
@@ -150,32 +152,32 @@ def included(rows, **want):
 
 def test_claude_print_mode():
     start = max_id()
-    code, out, err = run([exe("claude-auto"), "-p", "Compute 17*3 and reply with only the integer.", "--model", CLAUDE_MODEL], WORK / "plain")
+    code, out, err = run([exe("apx"), "claude", "-p", "Compute 17*3 and reply with only the integer.", "--model", CLAUDE_MODEL], WORK / "plain")
     check(code == 0 and "51" in out, f"bad answer ({code}): {out} {err}")
     included(db_rows(start, "project = 'plain' and provider = 'anthropic'"), client="claude-code")
 
 
 def test_codex_exec_mode():
     start = max_id()
-    code, out, err = run([exe("codex-auto"), "exec", "--skip-git-repo-check", "-m", CODEX_MODEL, "Compute 19*3 and reply with only the integer."], WORK / "plain")
+    code, out, err = run([exe("apx"), "codex", "exec", "--skip-git-repo-check", "-m", CODEX_MODEL, "Compute 19*3 and reply with only the integer."], WORK / "plain")
     check(code == 0 and "57" in out, f"bad answer ({code}): {out} {err[-800:]}")
     included(db_rows(start, "project = 'plain' and provider = 'openai'"), client="codex")
 
 
 def test_claude_interactive():
-    """Starts in the plain CLI, goes on in claude-auto, and back again."""
+    """Starts in the plain CLI, goes on in apx claude, and back again."""
     n, sid, env = secret(), str(uuid.uuid4()), home("claude")
     ask = "What is the secret number plus {}? Reply with only the integer."
     code, out, err = run(["claude", "-p", f"The secret number is {n}. Reply with only OK.", "--model", CLAUDE_MODEL, "--session-id", sid], WORK / "resume", **env)
     check(code == 0, f"claude failed: {out} {err}")
     start = max_id()
-    t = Term([exe("claude-auto"), "--resume", sid, "--model", CLAUDE_MODEL], cwd=WORK / "resume")
+    t = Term([exe("apx"), "claude", "--resume", sid, "--model", CLAUDE_MODEL], cwd=WORK / "resume")
     try:
-        t.wait_for(r"claude-auto ▸ Using ", 30, where="all")
+        t.wait_for(r"apx claude ▸ Using ", 30, where="all")
         claude_ready(t)
         claude_ask(t, ask.format(1), rf"\b{n + 1}\b")
         check(claude_exit(t) == 0, "exit code")
-        t.wait_for(r"claude-auto ▸ This session on .*: Included usage", 15, where="all")
+        t.wait_for(r"apx claude ▸ This session on .*: Included usage", 15, where="all")
     finally:
         t.kill()
     included(db_rows(start, "session_id = ?", (sid,)))
@@ -193,13 +195,13 @@ def test_codex_interactive():
     tid = codex_thread(out)
     check(code == 0 and tid, f"codex failed: {err[-600:]}")
     start = max_id()
-    t = Term([exe("codex-auto"), "resume", tid], cwd=WORK / "resume")
+    t = Term([exe("apx"), "codex", "resume", tid], cwd=WORK / "resume")
     try:
-        t.wait_for(r"codex-auto ▸ Using ", 30, where="all")
+        t.wait_for(r"apx codex ▸ Using ", 30, where="all")
         codex_ready(t)
         codex_ask(t, ask.format(1), rf"\b{n + 1}\b")
         check(codex_exit(t) == 0, "exit code")
-        t.wait_for(r"codex-auto ▸ This session on .*: Included usage", 15, where="all")
+        t.wait_for(r"apx codex ▸ This session on .*: Included usage", 15, where="all")
     finally:
         t.kill()
     included(db_rows(start, "session_id = ?", (tid,)))

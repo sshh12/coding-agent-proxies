@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -45,7 +46,7 @@ func (p *provider) serve(host string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		g := got{by: "plan", host: host, path: r.URL.RequestURI(), body: string(b), h: r.Header.Clone()}
-		if r.Header.Get("X-Api-Key") == antKey || r.Header.Get("Authorization") == "Bearer "+oaiKey {
+		if r.Header.Get("X-Api-Key") == antKey || r.Header.Get("X-Api-Key") == "sk-ant-api03-grant" || r.Header.Get("Authorization") == "Bearer "+oaiKey {
 			g.by = "key"
 		}
 		p.mu.Lock()
@@ -170,6 +171,15 @@ func setupAuto(t *testing.T) *autoEnv {
 		t.Fatal(err)
 	}
 	d := srv.keys.Data()
+	for _, sub := range d.Subscriptions {
+		login := `{"claudeAiOauth":{"accessToken":"test-claude"}}`
+		if sub.Tool == keystore.ToolCodex {
+			login = `{"tokens":{"access_token":"test-codex"}}`
+		}
+		if err := os.WriteFile(plan.LoginFile(sub.Tool, sub.Dir), []byte(login), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	e := &autoEnv{&env{srv: srv, clientTok: d.Clients[0].Token, adminTok: d.AdminToken}, p}
 	e.ts = httptest.NewServer(srv.Handler())
 	t.Cleanup(func() { e.ts.Close(); srv.db.Close() })
@@ -309,18 +319,18 @@ func TestAutoNeverChangesSubscription(t *testing.T) {
 	if n := len(e.p.take()); st != 400 || n != 0 || !strings.Contains(body, "Claude still has included usage") || !strings.Contains(body, "press s") {
 		t.Fatalf("%d after %d requests: %s", st, n, body)
 	}
-	if !strings.Contains(body, "this month's API budget is used up") {
+	if !strings.Contains(body, "Team API budget is used up") {
 		t.Errorf("doesn't say why the API budget weren't used: %s", body)
 	}
 	l := e.launch("alt")
-	l.Ask = false // claude-auto -p
+	l.Ask = false // apx claude -p
 	if _, body, _ := e.claude(t, opusBody, proxy.HdrAuto, proxy.EncodeLaunch(l)); strings.Contains(body, "press s") || !strings.Contains(body, "--account claude") {
 		t.Errorf("one-off run: %s", body)
 	}
 	var in AutoInfo
 	resp := e.do(t, "GET", "/api/auto?sub=alt&run=run-alt", map[string]string{"Authorization": "Bearer " + e.clientTok}, "")
 	_ = json.NewDecoder(resp.Body).Decode(&in)
-	if in.Other != "claude" || in.Session != "sess-1" || in.Spent == "" || in.Credits == "" {
+	if in.Other != "claude" || in.Session != "sess-1" || in.Spent == "" || len(in.Skipped) == 0 {
 		t.Errorf("%+v", in)
 	}
 	// With nowhere else to go, its own usage credits are the last resort.
@@ -367,7 +377,7 @@ func TestAutoErrorsThatAreNotLimits(t *testing.T) {
 				t.Errorf("Retry-After %q", h.Get("Retry-After"))
 			}
 			// None of these says the plan is used up, except the first refusals above.
-			spent := e.srv.plans.Offer(*ptr(e.srv.keys.Data()).Sub("alt"), "claude-haiku-5-5").Spent != nil
+			spent := e.srv.plans.Spent("alt", "claude-haiku-5-5") != nil
 			if want := strings.Contains(c.has, "weekly") || st == 503; spent != want {
 				t.Errorf("plan used up = %v, want %v", spent, want)
 			}
@@ -538,9 +548,10 @@ func TestAutoCodexHistory(t *testing.T) {
 	// Compacted history is never thrown away silently. Another way to pay may still be able
 	// to read it, whichever one wrote it.
 	sealed := `{"model":"gpt-6.2-astra","input":[{"type":"compaction","encrypted_content":"SUMMARY"},{"type":"message","role":"user","content":"hi"}]}`
-	e.p.key, e.p.plan = []reply{bad}, []reply{answer(429, `{"error":{"type":"usage_limit_reached"}}`)}
+	// An exhausted plan must not be retried after a key rejects sealed content.
+	e.p.key = []reply{bad}
 	st, b := e.codex(t, sealed)
-	if g := e.p.take(); st != 400 || by(g) != "key,plan" || !strings.Contains(b, "encrypted") || strings.Contains(b, "{") {
+	if g := e.p.take(); st != 400 || by(g) != "key" || !strings.Contains(b, "encrypted") || strings.Contains(b, "{") {
 		t.Errorf("%d %s %s", st, by(g), b)
 	}
 	e.srv.plans.Apply("codex", full(false, 10))
@@ -739,7 +750,7 @@ func TestAutoEarlyResetIsNotBilled(t *testing.T) {
 	}
 }
 
-// A program started inside a claude-auto session inherits its header.
+// A program started inside a apx claude session inherits its header.
 func TestClientTokenBeatsInheritedHeader(t *testing.T) {
 	e := setupAuto(t)
 	e.p.key = []reply{stream(claudeOK)}
@@ -799,7 +810,7 @@ func TestCodexZeroWeekWithLocalActivity(t *testing.T) {
 	a := plan.Account{Windows: map[string]plan.Window{}}
 	row := func(reset time.Time, used float64) statusRow {
 		a.Windows["7d"] = plan.Window{ID: "7d", Label: "Weekly", Reset: reset, Used: used}
-		return e.srv.planCard(ctx, keystore.Subscription{ID: "codex", Tool: keystore.ToolCodex}, a, true, now).Rows[0]
+		return e.srv.planCard(ctx, keystore.Subscription{ID: "codex", Tool: keystore.ToolCodex}, a, now).Rows[0]
 	}
 	reset := from.Add(week)
 	if got := row(reset, 0); got.Detail != "" {
@@ -854,32 +865,22 @@ func TestStatusAPI(t *testing.T) {
 		t.Fatalf("%d %+v", st, d)
 	}
 	r := d.Routes[0]
-	if r.Tool != "claude" || r.Current != "alt" || r.Source != "api" || r.SourceName != "Team" || !strings.Contains(r.Note, "Claude has room") {
+	if r.Tool != "claude" || r.Source != "api" || r.SourceName != "Team" || !strings.Contains(r.Note, "My Claude Alt's weekly limit") {
 		t.Errorf("route: %+v", r)
 	}
-	if a := d.Accounts[0]; a.ID != "alt" || !a.Current || a.Rows[0].Value != "no active window" || *a.Percent != 100 {
+	if a := d.Accounts[0]; a.ID != "alt" || a.Rows[0].Value != "no active window" || *a.Percent != 100 {
 		t.Errorf("card: %+v", a)
 	}
 	api := d.Accounts[3]
 	if api.ID != "budget:main" || api.Kind != "budget" || api.Name != "Team" || len(api.Rows) != 1 || api.Rows[0].Segments[0].Name != "Claude" || api.Rows[0].Segments[0].Value == "$0.00" || !strings.Contains(api.Rows[0].Detail, "today") {
 		t.Errorf("budget card: %+v", api)
 	}
-	if len(d.Events) != 1 || d.Events[0].To != "Team" {
+	if len(d.Events) != 0 { // This session started on the API.
 		t.Errorf("events: %+v", d.Events)
 	}
 
-	if st, d = get("POST", "/api/routing", view, `{"current":{"claude":"claude"}}`); st != 200 || d.Routes[0].Current != "claude" {
-		t.Errorf("switching accounts from the widget: %d", st)
-	}
-	if st, _ = get("POST", "/api/routing", view, `{"current":{"claude":"codex"}}`); st != 400 {
-		t.Errorf("a Codex account for Claude: %d", st)
-	}
-	if st, _ = get("POST", "/api/routing", view, `{"no_api_credits":true}`); st != 401 {
-		t.Errorf("the widget changed a spending switch: %d", st)
-	}
-	admin := map[string]string{"X-Cap-Admin": e.adminTok}
-	if st, d = get("POST", "/api/routing", admin, `{"no_api_credits":true}`); st != 200 || !d.Routing.NoAPICredits {
-		t.Errorf("the dashboard couldn't: %d", st)
+	if st, _ = get("POST", "/api/routing", view, `{"rules":"bad"}`); st != 401 {
+		t.Errorf("widget can change routing: %d", st)
 	}
 	// The widget's token opens nothing else.
 	for _, p := range []string{"/api/keys", "/api/usage", "/api/limits", "/api/recent"} {

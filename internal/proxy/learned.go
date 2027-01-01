@@ -18,7 +18,7 @@ import (
 // Both CLIs resend the whole conversation every turn, including parts only the
 // organization that wrote them can read (encrypted reasoning, advisor results). After a
 // session moves between a plan and an API key, the provider answers 400 to those parts on
-// every later turn. cap removes them from a copy, retries once, and remembers, so later
+// every later turn. apx removes them from a copy, retries once, and remembers, so later
 // turns go through first time. The CLI's own history keeps them, and they are sent again
 // when the session returns to the credential that can read them.
 
@@ -198,7 +198,11 @@ func (l *learned) strike(k string, gap time.Duration) int {
 		l.strikes = map[string]strikes{}
 	}
 	s := l.strikes[k]
-	if now := time.Now(); now.Sub(s.last) >= gap {
+	now := time.Now()
+	if now.Sub(s.last) > 10*time.Minute {
+		s = strikes{}
+	}
+	if now.Sub(s.last) >= gap {
 		s = strikes{s.n + 1, now}
 		l.strikes[k] = s
 	}

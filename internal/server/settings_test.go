@@ -42,7 +42,7 @@ func TestCopySettingsBetweenManyAccounts(t *testing.T) {
 		}
 		return all.Tools[0]
 	}
-	if s := state(); s.Same || !s.Accounts[0].Current || s.Accounts[1].Current {
+	if s := state(); s.Same {
 		t.Errorf("%+v", s)
 	}
 	var diff struct{ To []settingsAccount }

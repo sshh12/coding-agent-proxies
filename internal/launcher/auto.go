@@ -20,15 +20,8 @@ import (
 	"github.com/sshh12/coding-agent-proxies/internal/server"
 )
 
-// claude-auto and codex-auto run the normal CLI on one of your subscriptions, with its
-// requests going through cap. cap pays for each one with the plan's included usage, then
-// your API budgets, then the plan's own paid usage credits, without the CLI noticing.
-//
-// The CLI keeps its own login: nothing in its folder is changed, and its /usage screen,
-// connectors and caching work as usual. Moving to another subscription is never
-// automatic. When one runs out, the launcher offers it after the CLI exits and reopens
-// the same conversation there.
-
+// The launcher selects a login once, before starting the CLI. A handoff
+// copies the conversation only after exit and explicit confirmation.
 type autoTool struct {
 	tool, command, bin, binEnv, homeEnv string
 	subcommands                         map[string]bool // run as they are, on the chosen account
@@ -37,7 +30,7 @@ type autoTool struct {
 }
 
 var claudeAuto = autoTool{
-	tool: keystore.ToolClaude, command: "claude-auto", bin: "claude", binEnv: "CAP_CLAUDE_BIN", homeEnv: "CLAUDE_CONFIG_DIR",
+	tool: keystore.ToolClaude, command: "apx claude", bin: "claude", binEnv: "CAP_CLAUDE_BIN", homeEnv: "CLAUDE_CONFIG_DIR",
 	subcommands: claudeSubcommands,
 	launch: func(s *session, sub keystore.Subscription, l proxy.Launch, args []string) ([]string, []string) {
 		headers := append(inheritedHeaders(), proxy.HdrAuto+": "+proxy.EncodeLaunch(l), proxy.HdrClient+": claude-code")
@@ -50,10 +43,10 @@ var claudeAuto = autoTool{
 }
 
 var codexAuto = autoTool{
-	tool: keystore.ToolCodex, command: "codex-auto", bin: "codex", binEnv: "CAP_CODEX_BIN", homeEnv: "CODEX_HOME",
+	tool: keystore.ToolCodex, command: "apx codex", bin: "codex", binEnv: "CAP_CODEX_BIN", homeEnv: "CODEX_HOME",
 	subcommands: withLogin(codexPassthrough),
 	launch: func(s *session, sub keystore.Subscription, l proxy.Launch, args []string) ([]string, []string) {
-		// Uncompressed requests, so cap can see which model they ask for.
+		// Uncompressed requests, so apx can see which model they ask for.
 		flags := append(CodexOverrides(s.target.BaseURL, l), "-c", "features.enable_request_compression=false")
 		return append(flags, args...), envWithout("CODEX_HOME", "CODEX_API_KEY", "OPENAI_BASE_URL")
 	},
@@ -70,12 +63,20 @@ func withLogin(m map[string]bool) map[string]bool {
 	return out
 }
 
-// RunClaudeAuto is `claude-auto ...`; RunCodexAuto is `codex-auto ...`.
+// RunClaudeAuto and RunCodexAuto accept the arguments following the tool name.
 func RunClaudeAuto(args []string) int { return runAuto(claudeAuto, args) }
 func RunCodexAuto(args []string) int  { return runAuto(codexAuto, args) }
 
 func runAuto(t autoTool, args []string) int {
 	prog = t.command
+	for i, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if arg == "--account=" || arg == "--account" && (i+1 == len(args) || args[i+1] == "" || strings.HasPrefix(args[i+1], "--")) {
+			return fail("--account needs an account name or alias")
+		}
+	}
 	want, args := takeFlag(args, "--account")
 	s, args, err := newSession(t.tool, keystore.ProviderOf(t.tool), args)
 	if err != nil {
@@ -88,14 +89,20 @@ func runAuto(t autoTool, args []string) int {
 	if err != nil {
 		return fail("%v", err)
 	}
-	sub, subs, err := chooseAccount(t, want)
+	cmd, _ := firstCommand(t, args)
+	if t.subcommands[cmd] && want == "" {
+		// Account management (especially logout) should target the native CLI
+		// environment unless an account was explicitly requested.
+		return run(bin, args, os.Environ())
+	}
+	sub, subs, err := launchAccounts(t, want)
 	if err != nil {
 		return fail("%v", err)
 	}
-	if err := os.MkdirAll(sub.Dir, 0o700); err != nil { // Codex won't sign in to a folder that isn't there
-		return fail("%v", err)
-	}
-	if cmd, _ := firstCommand(t, args); t.subcommands[cmd] {
+	if t.subcommands[cmd] {
+		if err := os.MkdirAll(sub.Dir, 0o700); err != nil {
+			return fail("%v", err)
+		}
 		return run(bin, args, append(envWithout(t.homeEnv), homeVar(t, sub)...))
 	}
 	h, err := EnsureServer(s.target)
@@ -103,37 +110,53 @@ func runAuto(t autoTool, args []string) int {
 		return fail("%v", err)
 	}
 	if h.Version != buildinfo.String() {
-		say("The local proxy is an older or newer version (%s) than this command (%s). Run `cap restart` to match them", h.Version, buildinfo.String())
+		say("The local proxy is an older or newer version (%s) than this command (%s). Run `apx restart` to match them", h.Version, buildinfo.String())
 	}
 	interactive := isTerminal(os.Stdin) && isTerminal(os.Stdout) && isTerminal(os.Stderr) && !printMode(t, args)
 
 	s.once = printsAnswer(t, args)
 
-	// Starting out on a plan with nothing left, while another has room: ask. "The latest
-	// conversation" would be a different one over there, so not when that's what is wanted.
-	if want == "" && interactive && !resumesUnnamed(t, args) {
-		in, err := startInfo(s, sub)
-		if err != nil {
-			return fail("%v", err)
+	s.model, _ = takeFlag(args, "--model")
+	if t.tool == keystore.ToolCodex {
+		if model, _ := takeFlag(args, "-m"); model != "" {
+			s.model = model
 		}
-		if other, ok := find(subs, in.Other); ok && in.Spent != "" {
-			fmt.Fprintf(os.Stderr, "\n%s. %s has included usage left (%.0f%% used).\n", in.Spent, other.Name, in.OtherUsed)
-			if ask(fmt.Sprintf("Press s to start on %s, or any other key to stay on %s: ", other.Name, sub.Name)) == 's' {
-				sub = other
+		dir, _ := takeFlag(args, "--cd")
+		if short, _ := takeFlag(args, "-C"); short != "" {
+			dir = short
+		}
+		if dir != "" {
+			if abs, err := filepath.Abs(dir); err == nil {
+				s.cwd = abs
 			}
 		}
 	}
-	if id := resumeID(t, args); id != "" {
-		bringSession(t, subs, sub, id)
-	} else if resumesUnnamed(t, args) {
-		refreshSessions(t, subs, sub)
+	id := resumeID(t, args)
+	s.resume = id == "" && resumesUnnamed(t, args)
+	if want == "" && id != "" {
+		sub = resumeOwner(t, subs, id)
+	}
+	in, err := startInfo(s, sub)
+	if err != nil {
+		return fail("%v", err)
+	}
+	sub, ok := find(subs, in.Account)
+	if !ok {
+		return fail("the selected account changed, try again")
+	}
+	if err := os.MkdirAll(sub.Dir, 0o700); err != nil {
+		return fail("%v", err)
+	}
+	// Copy between login directories only by explicit request or confirmed handoff.
+	if want != "" {
+		if id != "" {
+			bringSession(t, subs, sub, id)
+		} else if s.resume {
+			refreshSessions(t, subs, sub)
+		}
 	}
 
 	for {
-		in, err := startInfo(s, sub)
-		if err != nil {
-			return fail("%v", err)
-		}
 		checkSetup(t, sub)
 		announce(sub, in)
 		l := proxy.Launch{Token: s.target.Token, Run: s.runID, Cwd: s.cwd, Client: clientName(t), Sub: sub.ID, Ask: interactive}
@@ -144,15 +167,21 @@ func runAuto(t autoTool, args []string) int {
 		stop()
 		s.autoSummary(sub)
 
+		if !interactive {
+			return code
+		}
 		in, err = autoInfo(s, sub, s.runID)
-		if !interactive || err != nil || in.Spent == "" || in.Other == "" || in.Session == "" {
+		if err != nil || in.Other == "" || in.Session == "" {
 			return code
 		}
 		other, ok := find(savedAccounts(t.tool), in.Other) // read again: it may be new
 		if !ok {
 			return code
 		}
-		fmt.Fprintf(os.Stderr, "\n%s. %s has included usage left (%.0f%% used).\n", in.Spent, other.Name, in.OtherUsed)
+		if in.Spent != "" {
+			fmt.Fprintln(os.Stderr, in.Spent+".")
+		}
+		fmt.Fprintf(os.Stderr, "%s has included usage left (%.0f%% used).\n", other.Name, in.OtherUsed)
 		if ask(fmt.Sprintf("Press s to continue this conversation on %s, or any other key to quit: ", other.Name)) != 's' {
 			return code
 		}
@@ -161,6 +190,10 @@ func runAuto(t autoTool, args []string) int {
 		}
 		args = t.resume(in.Session, args)
 		sub, s.runID = other, newRunID()
+		in, err = startInfo(s, sub)
+		if err != nil {
+			return fail("%v", err)
+		}
 	}
 }
 
@@ -171,9 +204,8 @@ func clientName(t autoTool) string {
 	return "claude-code"
 }
 
-// chooseAccount picks the account for this run. The first run ever finds the logins on
-// this PC and saves them as accounts.
-func chooseAccount(t autoTool, want string) (keystore.Subscription, []keystore.Subscription, error) {
+// launchAccounts resolves only explicit overrides. The server evaluates start rules.
+func launchAccounts(t autoTool, want string) (keystore.Subscription, []keystore.Subscription, error) {
 	var none keystore.Subscription
 	ks, err := keystore.Open(paths.KeysFile())
 	if err != nil {
@@ -194,7 +226,7 @@ func chooseAccount(t autoTool, want string) (keystore.Subscription, []keystore.S
 		s, err := FindAccount(subs, want)
 		return s, subs, err
 	}
-	return *d.CurrentSub(t.tool), subs, nil
+	return none, subs, nil
 }
 
 func savedAccounts(tool string) []keystore.Subscription {
@@ -251,11 +283,17 @@ func homeVar(t autoTool, sub keystore.Subscription) []string {
 
 func autoInfo(s *session, sub keystore.Subscription, run string) (server.AutoInfo, error) {
 	var in server.AutoInfo
-	q := url.Values{"sub": {sub.ID}, "run": {run}}
+	q := url.Values{"tool": {s.tool}, "cwd": {s.cwd}, "model": {s.model}, "sub": {sub.ID}, "run": {run}}
+	if s.resume && sub.ID == "" {
+		q.Set("resume", "1")
+	}
 	if s.once {
 		q.Set("once", "1")
 	}
 	err := getJSON(s.target, "/api/auto?"+q.Encode(), &in)
+	if err == nil && (in.Account == "" || sub.ID != "" && sub.ID != in.Account) {
+		err = errors.New("the proxy did not confirm the selected account")
+	}
 	return in, err
 }
 
@@ -263,42 +301,29 @@ func autoInfo(s *session, sub keystore.Subscription, run string) (server.AutoInf
 // proxy from before this command existed would bill everything to the API key.
 func startInfo(s *session, sub keystore.Subscription) (server.AutoInfo, error) {
 	in, err := autoInfo(s, sub, "")
-	if err != nil { // it takes a second to notice an account that was just added
+	var denied policyRefusal
+	if err != nil && !errors.As(err, &denied) { // it takes a second to notice an account that was just added
 		time.Sleep(1200 * time.Millisecond)
 		in, err = autoInfo(s, sub, "")
 	}
-	if err != nil {
-		err = fmt.Errorf("the local proxy can't start this session (%w). Run `cap restart`, then try again", err)
+	if err != nil && !errors.As(err, &denied) {
+		err = fmt.Errorf("the local proxy can't start this session (%w). Run `apx restart`, then try again", err)
 	}
 	return in, err
 }
 
 func announce(sub keystore.Subscription, in server.AutoInfo) {
-	switch {
-	case in.Spent == "" && in.Credits == "":
-		say("Using %s: included usage first, then %s", sub.Name, budget(in))
-	case in.Spent == "":
-		say("Using %s's included usage. No API budget after that (%s)", sub.Name, in.Credits)
-	case in.Credits == "":
-		say("Using %s. %s, so %s pays until then", sub.Name, in.Spent, budget(in))
-	case in.Extra:
-		say("Using %s. %s, so this account's usage credits pay until then. No API budget can (%s)", sub.Name, in.Spent, in.Credits)
-	default:
-		say("Using %s. %s. No API budget can pay (%s)", sub.Name, in.Spent, in.Credits)
+	msg := strings.Join(in.Payments, ", then ")
+	if msg == "" {
+		msg = "no eligible payment source"
 	}
-}
-
-func budget(in server.AutoInfo) string {
-	if in.Kind == "credit" {
-		if strings.Contains(strings.ToLower(in.Budget), "credit") {
-			return "the " + in.Budget
-		}
-		return "the " + in.Budget + " credit"
+	if in.Spent != "" {
+		msg = in.Spent + ". " + msg
 	}
-	if in.Budget == "" || strings.Contains(strings.ToLower(in.Budget), "budget") {
-		return "your API budget"
+	if len(in.Payments) < 2 && len(in.Skipped) > 0 {
+		msg += " (" + strings.Join(in.Skipped, ", ") + ")"
 	}
-	return "the " + in.Budget + " API budget"
+	say("Using %s: %s", sub.Name, msg)
 }
 
 // checkSetup warns about things that would quietly bypass the local proxy.
@@ -540,6 +565,9 @@ func resumeID(t autoTool, args []string) string {
 		return ""
 	}
 	for i, a := range args {
+		if a == "--" {
+			break
+		}
 		if v, ok := strings.CutPrefix(a, "--resume="); ok && uuidRe.MatchString(v) {
 			return v
 		}
@@ -548,6 +576,21 @@ func resumeID(t autoTool, args []string) string {
 		}
 	}
 	return ""
+}
+
+// A named resume belongs to the most recently updated copy, even if that
+// login has run out. Only live payment rules apply to the resumed session.
+func resumeOwner(t autoTool, subs []keystore.Subscription, id string) keystore.Subscription {
+	var owner keystore.Subscription
+	var newest time.Time
+	for _, sub := range subs {
+		for _, file := range sessionFiles(t.tool, sub.Dir, id) {
+			if info, err := os.Stat(file); err == nil && info.Mode().IsRegular() && info.ModTime().After(newest) {
+				owner, newest = sub, info.ModTime()
+			}
+		}
+	}
+	return owner
 }
 
 // bringSession makes sure this account has the latest version of a conversation, which may
@@ -571,9 +614,8 @@ func bringSession(t autoTool, subs []keystore.Subscription, sub keystore.Subscri
 
 // ---- finding accounts --------------------------------------------------------------------
 
-// DetectAccounts adds every Claude and Codex login folder in the home directory that cap
-// doesn't know yet, and returns what it added. Extra folders (~/.claude-alt) go before
-// the default one, so a second plan is used first. A folder whose name doesn't make an id
+// DetectAccounts adds every Claude and Codex login folder in the home directory that apx
+// doesn't know yet, and returns what it added. A folder whose name doesn't make an id
 // (".claude-alt - Copy") is most likely a copy of a login that is already there: skipped.
 func DetectAccounts(ks *keystore.Store) ([]keystore.Subscription, error) {
 	home := userHome()
@@ -617,7 +659,7 @@ func DetectAccounts(ks *keystore.Store) ([]keystore.Subscription, error) {
 		return nil
 	})
 	for _, dir := range skipped {
-		fmt.Fprintf(os.Stderr, "Skipped %s. If it's an account of its own, add it with `cap accounts add`\n", dir)
+		fmt.Fprintf(os.Stderr, "Skipped %s. If it's an account of its own, add it with `apx accounts add`\n", dir)
 	}
 	return added, err
 }

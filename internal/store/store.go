@@ -22,7 +22,7 @@ type Record struct {
 	ID       int64     `json:"id"`
 	TS       time.Time `json:"ts"`
 	Provider string    `json:"provider"`
-	Managed  bool      `json:"managed"` // true when cap injected one of its keys
+	Managed  bool      `json:"managed"` // true when apx injected one of its keys
 
 	KeyID         string `json:"key_id"`
 	KeyLabel      string `json:"key_label"` // label at request time
@@ -64,7 +64,7 @@ type Record struct {
 	Priced    bool    `json:"priced"`
 	ValueUSD  float64 `json:"value_usd"` // the same tokens at API list price (0 on rows older than this column)
 	Billing   string  `json:"billing"`   // what paid: see the Billing* constants
-	Account   string  `json:"account"`   // subscription id the session belongs to (claude-auto / codex-auto)
+	Account   string  `json:"account"`   // subscription id the session belongs to (apx claude / apx codex)
 	PriceNote string  `json:"price_note"`
 
 	DurationMS int64  `json:"duration_ms"`
@@ -80,7 +80,7 @@ type Record struct {
 
 // Billing values: who paid for a request.
 const (
-	BillingKey      = "key"      // a cap-managed API key (counts towards the monthly limit)
+	BillingKey      = "key"      // an apx-managed API key (counts towards the monthly limit)
 	BillingIncluded = "included" // a subscription's plan allowance: costs nothing extra
 	BillingExtra    = "extra"    // a subscription's paid usage credits
 	BillingPlan     = "plan"     // a plan, outside the proxy: its allowance or its usage credits, the logs don't say
@@ -147,7 +147,8 @@ var migrations = []struct{ column, ddl string }{
 	{"account", "ALTER TABLE requests ADD COLUMN account TEXT NOT NULL DEFAULT ''"},
 }
 
-const postMigrate = `CREATE INDEX IF NOT EXISTS idx_requests_key ON requests(key_fp, ts);`
+const postMigrate = `CREATE INDEX IF NOT EXISTS idx_project_requests ON requests(provider, cwd, account, ts) WHERE status BETWEEN 200 AND 299 AND account != '' AND model != '' AND model != 'codex-auto-review';
+CREATE INDEX IF NOT EXISTS idx_requests_key ON requests(key_fp, ts);`
 
 var columns = []string{
 	"ts", "provider", "managed", "key_id", "key_label", "key_fp", "key_hint", "client", "client_version",

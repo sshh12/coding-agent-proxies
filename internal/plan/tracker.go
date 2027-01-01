@@ -2,7 +2,6 @@ package plan
 
 import (
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -49,16 +48,17 @@ type Last struct {
 	Sub, Model, Source, Label string // Source: plan | api | credits | none
 }
 
-// Run is one claude-auto or codex-auto session.
+// Run is one apx claude or apx codex session.
 type Run struct {
 	Sub, Model, Session string
+	label               string
+	Fast                bool
 	Seen                time.Time
 }
 
 // Tracker holds the state of every subscription. All methods are safe for concurrent use.
 type Tracker struct {
 	Subs   func() []keystore.Subscription
-	Labels func() keystore.Routing
 	Client *http.Client
 	Ends   Endpoints
 	File   string                         // "" = keep nothing on disk
@@ -68,7 +68,6 @@ type Tracker struct {
 	accts  map[string]*Account
 	keys   map[string]*keyBlock // API key fingerprint
 	last   map[string]Last      // tool
-	source map[string]string    // tool|sub|model -> label, to notice changes
 	events []Event
 	runs   map[string]Run
 	logins map[string]string // login fingerprint -> account
@@ -78,11 +77,11 @@ type Tracker struct {
 }
 
 // NewTracker loads the state kept in file, if any.
-func NewTracker(subs func() []keystore.Subscription, routing func() keystore.Routing, client *http.Client, file string) *Tracker {
+func NewTracker(subs func() []keystore.Subscription, client *http.Client, file string) *Tracker {
 	t := &Tracker{
-		Subs: subs, Labels: routing, Client: client, Ends: DefaultEndpoints, File: file,
+		Subs: subs, Client: client, Ends: DefaultEndpoints, File: file,
 		accts: map[string]*Account{}, keys: map[string]*keyBlock{}, last: map[string]Last{},
-		source: map[string]string{}, runs: map[string]Run{}, logins: map[string]string{}, wake: make(chan struct{}, 1), now: time.Now,
+		runs: map[string]Run{}, logins: map[string]string{}, wake: make(chan struct{}, 1), now: time.Now,
 	}
 	t.load()
 	return t
@@ -336,34 +335,7 @@ func (t *Tracker) Whose(named keystore.Subscription, token string) keystore.Subs
 	return named
 }
 
-// ---- deciding --------------------------------------------------------------------------
-
-// Step is one way to pay for a request.
-type Step int
-
-const (
-	StepPlan    Step = iota // the session's own login, on included usage
-	StepKey                 // cap's API key
-	StepCredits             // the session's own login, on paid usage credits
-)
-
-// Decision lists the ways to pay, best first. When they are all used up, Refusal says why
-// and Other is a subscription that still has included usage, if there is one.
-type Decision struct {
-	Steps   []Step
-	Room    bool // included usage is left
-	Refusal string
-	Other   *keystore.Subscription
-}
-
-func (d Decision) has(s Step) bool {
-	for _, x := range d.Steps {
-		if x == s {
-			return true
-		}
-	}
-	return false
-}
+// ---- usage limits
 
 // Spent describes a used-up plan.
 type Spent struct {
@@ -377,6 +349,10 @@ func (t *Tracker) spent(id, model string, now time.Time) *Spent {
 	if a == nil {
 		return nil
 	}
+	return a.spent(model, now)
+}
+
+func (a Account) spent(model string, now time.Time) *Spent {
 	var out *Spent
 	for _, w := range a.Windows {
 		if !w.Applies(model) || !w.Spent(now) {
@@ -405,116 +381,43 @@ func limitName(w Window) string {
 	return "limit"
 }
 
-// tight reports whether a model is close enough to a limit that the next request could
-// already be billed.
-func (t *Tracker) tight(id, model string, now time.Time) bool {
-	a := t.accts[id]
-	if a == nil {
-		return false
-	}
+// Usage summarizes just the windows that apply to this model. No reported
+// window is different from a measured zero.
+type Usage struct {
+	Spent     *Spent
+	Remaining *float64
+	NearLimit bool
+}
+
+func (a Account) Usage(model string, now time.Time) Usage {
+	u := Usage{Spent: a.spent(model, now)}
 	for _, w := range a.Windows {
-		limit := nearFull
-		if w.ID != "5h" {
-			limit = nearFullWeekly
+		if !w.Applies(model) || strings.HasPrefix(w.ID, "refused") && !w.Spent(now) {
+			continue
 		}
-		if w.Applies(model) && w.Percent(now) >= limit {
-			return true
+		used := w.Percent(now)
+		if used >= 100 && !w.Spent(now) {
+			continue
+		} // expired refusal with no reset
+		left := max(0, 100-used)
+		if u.Remaining == nil || left < *u.Remaining {
+			u.Remaining = &left
+		}
+		limit := nearFullWeekly
+		if w.ID == "5h" || strings.HasSuffix(w.ID, ":5h") {
+			limit = nearFull
+		}
+		if a.Paid.CanPay && used >= limit {
+			u.NearLimit = true
 		}
 	}
-	return false
+	return u
 }
 
-// Decide picks how to pay for a request of model on the session's subscription:
-// included usage, then the API budgets, then the plan's paid usage credits. It never picks
-// another subscription; when that would be free, it refuses to spend credits and says so.
-func (t *Tracker) Decide(sub keystore.Subscription, model string, keyOK bool, keyWhy string) Decision {
+func (t *Tracker) Spent(id, model string) *Spent {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	now, rt := t.now(), t.Labels()
-	if keyOK && rt.NoAPICredits {
-		keyOK, keyWhy = false, "API budgets are turned off in the dashboard"
-	}
-	var paid Paid
-	if a := t.accts[sub.ID]; a != nil {
-		paid = a.Paid
-	}
-	sp := t.spent(sub.ID, model, now)
-	var d Decision
-	if sp == nil {
-		d.Room = true
-		if paid.CanPay && t.tight(sub.ID, model, now) && keyOK {
-			d.Steps = []Step{StepKey, StepPlan}
-			return d
-		}
-		d.Steps = []Step{StepPlan}
-		if keyOK {
-			d.Steps = append(d.Steps, StepKey)
-		}
-		return d
-	}
-	if keyOK {
-		d.Steps = append(d.Steps, StepKey)
-	}
-	if other := t.elsewhere(sub, model, now); other != nil {
-		d.Refusal = fmt.Sprintf("%s's %s is used up%s, and %s. %s still has included usage.",
-			sub.Name, sp.Window, untilText(sp.Until, now), keyWhyText(keyWhy), other.Name)
-		d.Other = other
-		return d
-	}
-	switch {
-	case paid.CanPay && !rt.NoUsageCredits:
-		d.Steps = append(d.Steps, StepCredits)
-	case paid.CanPay:
-		d.Refusal = fmt.Sprintf("%s's %s is used up%s, and %s. Paying with usage credits is turned off in the dashboard.",
-			sub.Name, sp.Window, untilText(sp.Until, now), keyWhyText(keyWhy))
-	default:
-		// Nothing can be billed, so ask anyway: the provider's own refusal is the clearest
-		// message, and an early reset or a bigger plan shows up right here.
-		d.Steps = append(d.Steps, StepPlan)
-	}
-	return d
-}
-
-// DecideFast is Decide for Claude's fast mode. A plan never includes it: it is billed as
-// usage credits even while the plan has usage left.
-func (t *Tracker) DecideFast(sub keystore.Subscription, keyOK bool, keyWhy string) Decision {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	rt := t.Labels()
-	if keyOK && rt.NoAPICredits {
-		keyOK, keyWhy = false, "API budgets are turned off in the dashboard"
-	}
-	canPay := false
-	if a := t.accts[sub.ID]; a != nil {
-		canPay = a.Paid.CanPay
-	}
-	var d Decision
-	if keyOK {
-		d.Steps = append(d.Steps, StepKey)
-	}
-	switch {
-	case canPay && !rt.NoUsageCredits:
-		d.Steps = append(d.Steps, StepCredits)
-	case canPay && !keyOK:
-		d.Refusal = fmt.Sprintf("Fast mode isn't part of any plan, and %s. Paying with usage credits is turned off in the dashboard. To use your plan, turn fast mode off with /fast.", keyWhyText(keyWhy))
-	case !keyOK:
-		d.Steps = append(d.Steps, StepPlan) // the provider says what is missing
-	}
-	return d
-}
-
-func keyWhyText(why string) string {
-	if why == "" {
-		return "no API budget can pay"
-	}
-	return why
-}
-
-func untilText(u, now time.Time) string {
-	if u.IsZero() {
-		return ""
-	}
-	return " until " + When(u, now)
+	return t.spent(id, model, t.now())
 }
 
 // When formats a time the way people say it: "3:04 PM", "Tue 3:04 PM", "Jan 2 3:04 PM".
@@ -527,51 +430,6 @@ func When(u, now time.Time) string {
 		return u.Format("Mon 3:04 PM")
 	}
 	return u.Format("Jan 2 3:04 PM")
-}
-
-// elsewhere finds another subscription of the same tool that is known to have included
-// usage left for a model (lock held).
-func (t *Tracker) elsewhere(sub keystore.Subscription, model string, now time.Time) *keystore.Subscription {
-	for _, s := range t.Subs() {
-		a := t.accts[s.ID]
-		if s.ID == sub.ID || s.Tool != sub.Tool || a == nil || len(a.Windows) == 0 || a.Problem == "signin" || a.Problem == "apikey" {
-			continue
-		}
-		if t.spent(s.ID, model, now) == nil && !t.tight(s.ID, model, now) {
-			s := s
-			return &s
-		}
-	}
-	return nil
-}
-
-// Offer describes a switch the user could make.
-type Offer struct {
-	Spent *Spent
-	Other *keystore.Subscription // nil = nowhere better to go
-	Used  float64                // highest usage on Other, percent
-	Extra bool                   // usage credits pay once no API budget can
-}
-
-// Offer says whether a subscription is used up for a model and where there is room.
-func (t *Tracker) Offer(sub keystore.Subscription, model string) Offer {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	now := t.now()
-	o := Offer{Spent: t.spent(sub.ID, model, now)}
-	if o.Spent == nil {
-		return o
-	}
-	if o.Other = t.elsewhere(sub, model, now); o.Other != nil {
-		for _, w := range t.accts[o.Other.ID].Windows {
-			if w.Applies(model) {
-				o.Used = max(o.Used, w.Percent(now))
-			}
-		}
-	} else if a := t.accts[sub.ID]; a != nil {
-		o.Extra = a.Paid.CanPay && !t.Labels().NoUsageCredits
-	}
-	return o
 }
 
 // ---- API key health ----------------------------------------------------------------------
@@ -622,7 +480,7 @@ func (t *Tracker) KeyProblem(id string) string {
 // ---- what happened -------------------------------------------------------------------------
 
 // Record notes what paid for a request. source is plan, api, credits or none.
-func (t *Tracker) Record(sub keystore.Subscription, model, source, label, reason, run, session string) {
+func (t *Tracker) Record(sub keystore.Subscription, model, source, label, reason, run, session string, fast bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.now()
@@ -633,23 +491,19 @@ func (t *Tracker) Record(sub keystore.Subscription, model, source, label, reason
 			reason = sub.Name + " has included usage"
 		}
 	}
-	k := sub.Tool + "|" + sub.ID + "|" + Family(model)
-	if old, ok := t.source[k]; ok && old != label || !ok && source != "plan" {
-		if !ok {
-			old = sub.Name
-		}
-		if old != label {
+	t.last[sub.Tool] = Last{TS: now, Sub: sub.ID, Model: model, Source: source, Label: label}
+	if run != "" {
+		r := t.runs[run]
+		// An initial API payment isn't a switch. Concurrent runs on the
+		// same login can deliberately use different funding sources.
+		if old := r.label; old != "" && old != label && r.Sub == sub.ID && Family(r.Model) == Family(model) {
 			t.events = append([]Event{{TS: now, Tool: sub.Tool, Model: model, From: old, To: label, Reason: reason}}, t.events...)
 			if len(t.events) > 20 {
 				t.events = t.events[:20]
 			}
 		}
-	}
-	t.source[k] = label
-	t.last[sub.Tool] = Last{TS: now, Sub: sub.ID, Model: model, Source: source, Label: label}
-	if run != "" {
-		r := t.runs[run]
-		r.Sub, r.Model, r.Seen = sub.ID, model, now
+		r.label = label
+		r.Sub, r.Model, r.Seen, r.Fast = sub.ID, model, now, fast
 		if session != "" {
 			r.Session = session
 		}

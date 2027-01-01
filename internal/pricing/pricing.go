@@ -2,7 +2,7 @@
 //
 // Prices come from a vendored, filtered snapshot of LiteLLM's
 // model_prices_and_context_window.json, pinned to a specific release commit
-// (data/litellm.json, refreshed only by `cap pricing update`), plus hand-maintained
+// (data/litellm.json, refreshed only by `apx pricing update`), plus hand-maintained
 // overrides (data/overrides.json) for models the pinned snapshot predates. Nothing
 // is fetched at runtime; the JSON is only ever parsed as data.
 package pricing

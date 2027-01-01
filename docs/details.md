@@ -4,6 +4,7 @@ The [README](../README.md) is the place to start. This page has the exact rules,
 
 * [Words](#words)
 * [What pays, exactly](#what-pays-exactly)
+* [Routing rules](#routing-rules)
 * [Accounts](#accounts)
 * [The same settings on every account](#the-same-settings-on-every-account)
 * [API keys and budgets](#api-keys-and-budgets)
@@ -27,8 +28,8 @@ The [README](../README.md) is the place to start. This page has the exact rules,
 
 ## What pays, exactly
 
-`claude-auto` and `codex-auto` decide this for every request and every model: included usage of the session's account,
-then API budgets, then usage credits of the same account.
+The starter rules prefer included usage, eligible monthly API credit, ordinary API budgets, then the
+session's own paid usage credits. The proxy reevaluates the live rules for each model request.
 
 * Limits are read from every response and from the page behind `/usage`, every 5 minutes. A limit can be for 5 hours, a week,
   all models or one model. New kinds are shown too.
@@ -41,25 +42,160 @@ then API budgets, then usage credits of the same account.
 * Short "slow down" replies are waited out. They don't count as a used-up subscription.
 * Once a provider has begun to answer, a request is never sent again somewhere else.
 
-**Sessions never change account by themselves.** If the subscription is used up, no API budget can pay, and another of your
-accounts still has included usage, the session stops before spending usage credits and says so. Exit, press **s**, and
-the same conversation opens on the other account. You are also asked when you start or exit while the subscription is used up,
-even if an API budget can pay.
+**Live sessions keep their login.** If another plan has room and API funding runs out, the starter rules
+stop before spending usage credits. After an interactive session exits, press **s** to reopen the conversation
+on the offered account. The launcher can also offer that handoff while API funding remains available.
+A one-shot command shows how to rerun with `--account` if another plan has room and no source can pay.
+If the local proxy dies, an open session starts it again within seconds.
 
-If the local proxy ever dies while a session is open, that session starts it again within seconds.
+When resuming by conversation ID, the launcher uses the login with the most recently updated local copy.
+For an unnamed resume such as `--continue` or `resume --last`, it uses the latest known login for the project
+when available and lets the CLI choose from its history. A resume copies a transcript between login folders
+only when you explicitly select an account or confirm a handoff.
+
+## Routing rules
+
+Open **Overview → Routing rules** to edit, preview and save. The CLI works with the same rules.
+Preview checks local state without sending a model request or saving a draft.
+
+```powershell
+apx routing show | Set-Content -Encoding utf8 routes.txt
+apx routing check routes.txt
+apx routing preview claude --rules routes.txt --project . --model opus
+apx routing preview claude --rules routes.txt --print
+apx routing preview claude --account work --exhausted
+apx routing preview codex --rules routes.txt --account work --json
+apx routing apply routes.txt
+```
+
+Use `-` for standard input wherever a file is accepted. For example, `apx routing show | apx routing check -`
+validates the saved program. `--fast` models Claude fast mode. Omitting `--project` uses the current directory
+in the CLI. A blank project in the dashboard previews a new project. Changes apply on the next request.
+Invalid programs leave the last saved rules intact.
+
+Use **Simulate plan limit** or `--exhausted` to see what happens when the selected login reaches its limit.
+The simulation uses current API balances and other logins' current limits. It leaves stored usage unchanged.
+For a budget that resets at midnight, the first request after midnight checks the new balance automatically.
+
+The initial program is below. A migration preserves existing spending opt-outs by leaving out those live sources.
+
+```text
+start
+  login by project, remaining if eligible(included) and not near_limit
+  login by project, remaining if eligible(included)
+  login by project if unknown
+  login by project if eligible(usage_credits)
+  login by project
+
+live
+  included unless near_limit
+  api_credit if tool = claude
+  api_budget
+  included
+  usage_credits unless handoff
+
+handoff
+  login by remaining if exhausted and not near_limit
+```
+
+* **start** selects a login for the requested tool. `project` prefers the last successful login in the checkout,
+  including API-funded requests and native CLI history with a known project folder. Nested worktrees follow the
+  checkout. Separate checkout paths stay separate. The first rule ranks logins with enough room to avoid the overage thresholds.
+  The second allows logins near those thresholds if no safer measured plan is available. Within each tier,
+  `project` wins first, then `remaining` ranks the others.
+  A known allowance outranks a login without readings. If every plan is spent, choose a login with usable
+  extra credits as a last resort for later, then any login. The live rules still decide what pays.
+  `--account` skips this section. Management commands such as logout use the CLI's normal environment
+  unless an account is specified.
+* **live** orders payment sources for the session's login and provider. Keys within a class keep their order
+  unless ranked explicitly. A failed key is skipped on retries. The second `included` line lets a nearly full
+  plan cover a request when API funding is unavailable. Each candidate is tried at most once for fallback.
+  Remove a source from this section to exclude it. If no source matches, the proxy stops. Included usage
+  and paid overage use the same provider login. A provider can bill a request that crosses its limit before
+  reporting it, so disable paid usage at the provider if you need a hard block. Free Codex auto-reviews
+  can use only the ChatGPT login, even after the plan runs out. A review cannot change the exit offer.
+* **handoff** ranks other logins with confirmed headroom for the same tool and model. It can only offer a move
+  after exit. The starter rule excludes logins at risk of overage with `not near_limit`.
+  The `handoff` test means an alternative qualifies, even for a one-shot command where
+  users must rerun manually. Use `off` as the only line to disable this check. That also makes
+  `usage_credits unless handoff` allow paid extras whenever eligible. Remove the line to exclude them.
+
+Write one line per rule, with all three sections present. Whitespace separates words. `#` starts a comment.
+The first matching line for each candidate wins. `by` ranks from highest to lowest, left to right.
+Use `if` with tests joined by `and`. Negate individual tests with `not`, as in
+`usage_credits if tool = claude and not handoff`. The shorthand `unless` accepts one test.
+Another line can express an alternative. Use `<`, `<=`, `=`, `>=` or `>` for numbers.
+Missing measurements sort last and fail comparisons, including negated comparisons.
+
+| Test or field | Meaning |
+| --- | --- |
+| `tool = claude`, `tool = codex` | Scope a rule to the tool and its provider. |
+| `project = "client app"` | Exact project name from **Usage → Group chart & table by → Project**, available in all three sections. Double quotes allow spaces and `#`. |
+| `account = work`, `budget = main`, `key = primary`, `model = gpt-6` | Match an exact account ID, API budget ID, key ID or model. Launch knows only a model supplied on the command line. |
+| `eligible(included)` | This login has measured room for this model. Claude fast mode has no included allowance. |
+| `eligible(api_credit)` | A healthy key on a qualifying monthly grant can pay this request. Claude interactive sessions and Codex cannot use Claude grants. |
+| `eligible(api_budget)` | A healthy key for this provider has a usable ordinary budget. An unlimited budget qualifies. |
+| `eligible(usage_credits)` | The provider reports enabled, funded extras and included usage cannot cover this request. |
+| `unknown`, `near_limit` | No applicable reading, or a risk of overage at the thresholds above. |
+| `exhausted` | The pinned plan has a blocking limit for this model. |
+| `remaining >= 10%`, `usd_left > 5` | Smallest percentage left across applicable windows, or percentage and spendable dollars on an API budget. Monthly credit excludes its reserve. Unlimited budgets have no numeric balance. |
+| `runway > 90m` | Time until depletion at the recent pace, using measured weekly limits or API spend. The estimate assumes no intervening reset. A spent plan has zero time left. Otherwise a missing rate gives an unknown estimate. |
+| `plan_remaining`, `plan_runway` | The active plan's values while considering a live payment or a handoff. Use these on `usage_credits` to check the plan. Extras have no separate measured percentage or forecast. |
+
+The project name comes from the checkout root, or the working folder outside a checkout. Two checkouts
+that appear under the same name in Usage match the same `project = ...` condition. The `by project`
+ranking uses each checkout's own history. Preview shows the resolved project name.
+A missing project fails both positive and negated project tests.
+
+Eligibility always checks the provider before applying preferences. A rule can exclude a source or prioritize
+another based on eligibility. A failed login or key drops out of eligibility for the rest of that request.
+Rules cannot enable a disabled key, reopen a spent budget, or change the live login.
+For example, place `api_budget by usd_left if tool = codex and runway >= 2h` before `api_budget` to prioritize
+longer-lasting Codex budgets. Add `login by remaining if plan_runway < 30m` in `handoff` to offer a move early.
+
+### Routing by project and remaining allowance
+
+For example, `login if project = "client app" and account = work` in `start` prioritizes a particular
+subscription. Put `api_budget if project = "client app" and budget = team and plan_remaining <= 5%`
+above `included` in `live` to use that budget from 95% usage on the tightest applicable plan limit.
+The next request uses the latest reported reading. A single request can cross the threshold. If the
+budget is blocked, the proxy continues down the rules. Keep an appropriate fallback for missing readings
+and unexpected provider refusals. A bare `api_budget` can admit other budgets on that project.
+
+See [six complete policies and the limits of each](routing-examples.md). Direct requests made with
+the proxy's client token have their own key order. These rules govern auto sessions.
+
+### Choosing API funding first
+
+The `start` section picks the login that owns the session. The `live` section determines who pays,
+including on the very first request. To try a monthly grant first, use included usage next, and reserve
+ordinary API budgets for later, replace the `live` section with this one.
+
+```text
+live
+  api_credit if tool = claude
+  included
+  api_budget
+  usage_credits unless handoff
+```
+
+For **all API funding before subscriptions**, move `api_budget` above `included`. Claude interactive
+sessions and Codex skip the grant automatically. If the grant runs out or a key is rejected, the next
+eligible source can pay before an answer starts. The login stays fixed, including with `--account`.
+To limit a preference to a particular budget and tool, use a line such as
+`api_budget if tool = codex and budget = main and usd_left > 5` above `included`.
+A later `api_budget` line can still match other keys.
 
 ## Accounts
 
 The install script finds the Claude and Codex logins in your home folder (`~/.claude`, `~/.claude-work`, `~/.codex`, ...).
-An extra account goes before the default one. `cap use` changes which one new sessions start on.
 
 ```powershell
-cap accounts                       # list them. * marks where new sessions start
-cap use claude                     # start new sessions on another account (also in the widget and dashboard)
-claude-auto --account claude       # only this session
-cap accounts detect                # after signing in to another account
-cap accounts add --tool claude --id work --name "Work Claude" --dir D:\claude-work   # a login in any other folder
-cap accounts rename claude-work "Work Claude" --aliases work,office
+apx accounts                       # list names, IDs and aliases
+apx claude --account claude       # only this session
+apx accounts detect                # after signing in to another account
+apx accounts add --tool claude --id work --name "Work Claude" --dir D:\claude-work   # a login in any other folder
+apx accounts rename claude-work "Work Claude" --aliases work,office
 ```
 
 The local proxy passes on the login that Claude Code or Codex sent with the request, only to the provider it belongs to. It
@@ -68,7 +204,7 @@ reads login files to ask how much usage is left. It never copies, stores or rene
 ## The same settings on every account
 
 Claude Code and Codex keep settings per account, and a conversation that moves gets the settings of the account it moves to. So it
-could suddenly stop asking for permission, or miss a skill. When your accounts differ, the **Overview** tab says so. **Sync settings**
+could suddenly stop asking for permission, or miss a skill. When your accounts differ, the **Subscriptions** tab says so. **Sync settings**
 there shows what would change and copies one account's settings to all the others, or to the ones you choose.
 
 | | Claude Code | Codex |
@@ -84,7 +220,7 @@ there shows what would change and copies one account's settings to all the other
 
 ## API keys and budgets
 
-A **budget** is an amount per calendar month. It covers one key, or several keys that share it. Keys are used in order. A
+A **budget** is an amount per calendar month. It covers one key, or several keys that share it. Key order breaks ties within a source. A
 budget without an amount has no limit.
 
 On the **API Keys** tab you can add, test, rename, replace, reorder, turn off or delete keys, and add or change
@@ -92,13 +228,13 @@ budgets. Everything is stored in `secrets/keys.json` (ignored by git, only reada
 changes apply within a second, and a file with a mistake is ignored until it is fixed.
 
 ```powershell
-cap keys list                   # your keys, in the order they are used, and their budgets
-cap keys test                   # ask each provider whether the key works
-cap keys import some.env        # picks up ANTHROPIC_API_KEY / OPENAI_API_KEY
-cap limit                       # what this month has cost so far, per budget
-cap limit set 500               # the first budget: at most $500 per calendar month
-cap limit set 200 "Side project"
-cap limit off "Side project"    # no limit
+apx keys list                   # your keys, in the order they are used, and their budgets
+apx keys test                   # ask each provider whether the key works
+apx keys import some.env        # picks up ANTHROPIC_API_KEY / OPENAI_API_KEY
+apx limit                       # what this month has cost so far, per budget
+apx limit set 500               # the first budget: at most $500 per calendar month
+apx limit set 200 "Side project"
+apx limit off "Side project"    # no limit
 ```
 
 * A change applies to the very next request.
@@ -151,7 +287,7 @@ conversations that Codex has already compressed (`.jsonl.zst`).
 
 Costs are computed from the token counts each response reports (input, cache reads, 5-minute and 1-hour cache writes, output
 including reasoning, web searches), including long-context prices, OpenAI service tiers, and Anthropic's fast mode and US-only prices.
-Every row keeps the provider's own usage numbers, so history can be priced again (`cap pricing reprice --all`).
+Every row keeps the provider's own usage numbers, so history can be priced again (`apx pricing reprice --all`).
 
 The usage chart groups nested worktrees by the enclosing checkout when session or Git metadata identifies it.
 Separate top-level folders stay separate. When the checkout is unknown, the recorded project name stays in place.
@@ -169,23 +305,27 @@ API comparisons use individual keys with at least $1 of spend in a month, since 
 
 ## Commands
 
-`cap` without anything after it lists them all. The ones not mentioned elsewhere on this page:
+`apx` lists the available commands. Use `apx claude` or `apx codex` followed by the usual Claude Code or Codex
+arguments. The installer also provides `claude-auto` and `codex-auto` as aliases for these two commands.
+Both forms accept `--account NAME` to select the starting login for a session.
 
 ```powershell
-cap ui                          # open the dashboard
-cap usage --period month        # choose day, week, month, quarter or year
-cap usage --all --by project    # with subscriptions, by project. Also: model, key, client, billing
-cap summary --json              # this month's spend on API keys, by program
-cap status                      # is the local proxy running, and where is everything
-cap start | stop | restart
+apx claude --account work --resume
+apx codex exec "Summarize this repository"
+apx ui                          # open the dashboard
+apx usage --period month        # choose day, week, month, quarter or year
+apx usage --all --by project    # with subscriptions, by project. Also: model, key, client, billing
+apx summary --json              # this month's spend on API keys, by program
+apx status                      # is the local proxy running, and where is everything
+apx start | stop | restart
 ```
 
-`cap usage` shows your API keys only, unless you add `--all`. Show one key with `--key <id|label>`, more periods with `--n`, and
+`apx usage` shows your API keys only, unless you add `--all`. Show one key with `--key <id|label>`, more periods with `--n`, and
 data for scripts with `--json`.
 
 ## Settings
 
-Set these as environment variables, then run `cap restart`.
+Set these as environment variables, then run `apx restart`.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
@@ -193,7 +333,7 @@ Set these as environment variables, then run `cap restart`.
 | `CAP_TZ` | your system's | Time zone for days, weeks and months, such as `America/New_York` |
 | `CAP_ADDR` | `127.0.0.1:8484` | Address of the local proxy |
 | `CAP_HISTORY` | `1` | `0` stops reading the logs of plain `claude` and `codex` |
-| `CAP_QUIET` | `0` | `1` hides the lines that `claude-auto` and `codex-auto` print |
+| `CAP_QUIET` | `0` | `1` hides the lines that `apx claude` and `apx codex` print |
 | `CAP_PRICING_AUTO` | `1` | `0` turns off the daily price update |
 | `CAP_PRICING_INTERVAL` | `24h` | How often to look for new prices |
 | `CAP_PRICING_MIN_AGE` | `72h` | How long a price list must have been public before it is used |
@@ -209,20 +349,20 @@ only read as data, with checks that reject absurd or negative prices.
   tampered release is usually pulled within hours. It downloads the file at that release's exact commit, checks it and saves it
   to `data/pricing/litellm.json`. It never goes back to an older release by itself.
 * **Held for review:** if any model's price would change more than **2×**, or more than 10% of the models would disappear, the
-  update waits. The dashboard says so, and `cap pricing accept` installs it.
+  update waits. The dashboard says so, and `apx pricing accept` installs it.
 * Only requests that had no price yet are priced again. The rest keep the price of their time.
 * **Your own prices:** put them in `data/pricing-overrides.json`. Models newer than any release go in
   `internal/pricing/data/overrides.json`, with a source.
 
 ```powershell
-cap pricing info                       # active list, last and next check, anything held
-cap pricing check | accept | rollback
-cap pricing update --tag v1.111.0      # for development: change the built-in list
+apx pricing info                       # active list, last and next check, anything held
+apx pricing check | accept | rollback
+apx pricing update --tag v1.111.0      # for development: change the built-in list
 ```
 
 ## How sessions are connected
 
-* **One Go program** (`bin/cap.exe`) is installed under several names. It acts on its own name.
+* **One Go program** (`bin/apx.exe`) is installed under several names. It acts on its own name.
 * **Your settings are used, and only changed if you press Sync settings.** Claude Code gets its address through the environment. Codex keeps its built-in `openai`
   provider and only its address changes (`-c openai_base_url=...`), which is what keeps `codex resume` working.
 * **API keys are added by the local proxy.** Claude Code, Codex and the commands they run get a local access token instead.
@@ -243,12 +383,12 @@ cap pricing update --tag v1.111.0      # for development: change the built-in li
 
 ## Running it on a server
 
-`Dockerfile` builds a small image for paying with API keys from other computers. `claude-auto` and `codex-auto` don't work with
+`Dockerfile` builds a small image for paying with API keys from other computers. `apx claude` and `apx codex` don't work with
 it, only plain Claude Code pointed at it. On an address other than this computer, it needs `CAP_ALLOW_REMOTE=1`, only
 uses your API keys, and asks for a login on the dashboard (`/login?token=<admin token>`). Put TLS in front of it.
 
 ```powershell
-$env:ANTHROPIC_BASE_URL = "https://cap.example.com/anthropic"
+$env:ANTHROPIC_BASE_URL = "https://apx.example.com/anthropic"
 $env:ANTHROPIC_AUTH_TOKEN = "<client token from secrets/keys.json>"
 claude
 ```
@@ -258,7 +398,7 @@ claude
 ```powershell
 bin\AIUsageWidget.exe --uninstall   # its shortcuts
 bin\AIUsageWidget.exe --exit
-bin\cap.exe stop
+bin\apx.exe stop
 ```
 
 Then delete the folder and take its `bin` folder off your user PATH. Your Claude Code and Codex settings, logins and conversations

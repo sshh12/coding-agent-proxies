@@ -1,5 +1,4 @@
-// Package plan tracks what is left of each subscription and decides, for one request,
-// what should pay for it.
+// Package plan tracks remaining subscription usage, provider limits and key health.
 //
 // Facts come from two places: the rate-limit headers on every response that a
 // subscription serves, and the usage endpoints the CLIs themselves use. A fact always
@@ -32,7 +31,7 @@ const (
 	// later is a billing date, not a usage reset.
 	maxHint = 7*24*time.Hour + time.Hour
 	// nearFull: with usage credits on, the request that crosses 100% is already billed.
-	// From here on API keys go first, and the last included bit is used after them. One
+	// The starter rules defer the last included bit until after API funding. One
 	// request is a far smaller part of a weekly limit than of a 5-hour one.
 	nearFull       = 98.0
 	nearFullWeekly = 99.0

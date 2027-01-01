@@ -15,32 +15,31 @@ type statusDoc struct {
 	Routes   []statusRoute   `json:"routes"`   // one per tool that has a subscription
 	Accounts []statusAccount `json:"accounts"` // in card order
 	Events   []statusEvent   `json:"events"`   // newest first, at most 20
-	Routing  statusRouting   `json:"routing"`
+
 }
 
 // statusRoute says what one auto command is doing.
 type statusRoute struct {
-	Tool        string     `json:"tool"`    // claude | codex
-	Command     string     `json:"command"` // claude-auto | codex-auto
-	Current     string     `json:"current"` // account id new sessions start on
-	CurrentName string     `json:"current_name"`
-	Source      string     `json:"source"`      // what paid for the latest request: plan | api | credits | none (refused) | idle (no recent request)
-	SourceName  string     `json:"source_name"` // e.g. "Work", "Side project" (an API budget), "Work usage credits"
-	Model       string     `json:"model"`       // latest request's model
-	LastUsed    *time.Time `json:"last_used"`   // null when it never ran
-	Note        string     `json:"note"`        // one line worth reading, e.g. "Work is used up until Tue 12:00 AM. Home has room."
+	Tool    string `json:"tool"`    // claude | codex
+	Command string `json:"command"` // apx claude | apx codex
+
+	Source     string     `json:"source"`      // what paid for the latest request: plan | api | credits | none (refused) | idle (no recent request)
+	SourceName string     `json:"source_name"` // e.g. "Work", "Side project" (an API budget), "Work usage credits"
+	Model      string     `json:"model"`       // latest request's model
+	LastUsed   *time.Time `json:"last_used"`   // null when it never ran
+	Note       string     `json:"note"`        // one line worth reading, e.g. "Work is used up until Tue 12:00 AM. "
 }
 
 type statusAccount struct {
-	ID        string      `json:"id"`
-	Kind      string      `json:"kind"` // plan | budget
-	Tool      string      `json:"tool"` // claude | codex | "" (a budget can serve both)
-	Name      string      `json:"name"`
-	Command   string      `json:"command"` // shown as a chip
-	Plan      string      `json:"plan"`    // "Max 20x", "API budget"; "" when it adds nothing
-	Current   bool        `json:"current"` // new auto sessions start here
-	Status    string      `json:"status"`  // ok | stale (old numbers, shown greyed) | signin (needs a login) | error | blocked (budget reached)
-	Note      string      `json:"note"`    // "" or one line
+	ID      string `json:"id"`
+	Kind    string `json:"kind"` // plan | budget
+	Tool    string `json:"tool"` // claude | codex | "" (a budget can serve both)
+	Name    string `json:"name"`
+	Command string `json:"command"` // shown as a chip
+	Plan    string `json:"plan"`    // "Max 20x", "API budget"; "" when it adds nothing
+
+	Status    string      `json:"status"` // ok | stale (old numbers, shown greyed) | signin (needs a login) | error | blocked (budget reached)
+	Note      string      `json:"note"`   // "" or one line
 	CheckedAt *time.Time  `json:"checked_at"`
 	Percent   *float64    `json:"percent"`  // headline for the tray ring and tooltip; null = unknown
 	Severity  string      `json:"severity"` // of the headline: normal | warning | critical
@@ -72,9 +71,4 @@ type statusEvent struct {
 	From   string    `json:"from"` // display names
 	To     string    `json:"to"`
 	Reason string    `json:"reason"`
-}
-
-type statusRouting struct {
-	NoAPICredits   bool `json:"no_api_credits"`
-	NoUsageCredits bool `json:"no_usage_credits"`
 }

@@ -18,9 +18,9 @@ import (
 	"github.com/sshh12/coding-agent-proxies/internal/store"
 )
 
-// Auto sessions (claude-auto, codex-auto).
+// Auto sessions (apx claude, apx codex).
 //
-// The CLI runs on its own login and sends it with every request. cap forwards that
+// The CLI runs on its own login and sends it with every request. apx forwards that
 // request unchanged while the plan has included usage, and swaps in the API key when it
 // doesn't. It never puts one subscription's login on another subscription's session, and
 // it never stores or renews a login.
@@ -73,9 +73,15 @@ func (p *Proxy) serveAuto(w http.ResponseWriter, r *http.Request, rt Route, l *L
 	if prov == keystore.OpenAI {
 		own.up, own.path = p.ChatGPT, chatGPTPath(rt.Rest)
 	}
-	if !isModelCall(r, rt.Rest) || r.Header.Get("Content-Encoding") != "" {
+	if !isModelCall(r, rt.Rest) {
 		p.forward(w, r, rec, start, own) // model lists, token counts, account calls
 		return
+	}
+	for _, v := range r.Header.Values("Content-Encoding") {
+		if v != "" && !strings.EqualFold(strings.TrimSpace(v), "identity") {
+			reject("Cannot route compressed model requests. Disable request compression and try again.")
+			return
+		}
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAutoBody))
 	if err != nil {
@@ -87,16 +93,22 @@ func (p *Proxy) serveAuto(w http.ResponseWriter, r *http.Request, rt Route, l *L
 		Speed string `json:"speed"`
 	}
 	_ = json.Unmarshal(body, &q)
-	a := &autoCall{p: p, sub: *sub, prov: prov, model: q.Model, fast: q.Speed == "fast", body: body, rec: rec, rest: rt.Rest, ask: l.Ask, keys: data.KeysFor(prov), app: appSession(r), failed: map[string]string{}}
+	// Only a recognized Claude SDK user agent can claim a monthly credit.
+	a := &autoCall{
+		p: p, sub: *sub, prov: prov, model: q.Model, project: store.ProjectName(rec.Cwd), body: body, rec: rec, rest: rt.Rest, ask: l.Ask,
+		fast:   prov == keystore.Anthropic && q.Speed == "fast",
+		app:    prov == keystore.Anthropic && (appSession(r) || !claudeUA.MatchString(r.UserAgent())),
+		failed: map[string]string{},
+	}
 	own.transport = a
 	p.forward(w, r, rec, start, own)
 }
 
 func autoCommand(prov keystore.Provider) string {
 	if prov == keystore.OpenAI {
-		return "codex-auto"
+		return "apx codex"
 	}
-	return "claude-auto"
+	return "apx claude"
 }
 
 // hasLogin reports whether a request carries a subscription login rather than an API key.
@@ -122,58 +134,28 @@ func chatGPTPath(rest string) string {
 // autoCall decides and performs one model request. It is the RoundTripper behind the
 // normal forwarding code, which streams and records whatever it returns.
 type autoCall struct {
-	p     *Proxy
-	sub   keystore.Subscription
-	prov  keystore.Provider
-	model string
-	fast  bool // Claude's fast mode, which a plan never includes
-	body  []byte
-	sent  []byte // what was sent last: body, or a copy without parts the receiver refuses
-	rest  string
-	rec   *store.Record
-	ask   bool // the launcher can offer a switch after the CLI exits
+	p       *Proxy
+	sub     keystore.Subscription
+	prov    keystore.Provider
+	model   string
+	project string
+	fast    bool // Claude's fast mode, which a plan never includes
+	body    []byte
+	sent    []byte // what was sent last: body, or a copy without parts the receiver refuses
+	rest    string
+	rec     *store.Record
+	ask     bool // the launcher can offer a switch after the CLI exits
 
-	keys   []*keystore.Key   // in order
 	app    bool              // see appSession
 	failed map[string]string // keys that failed for this request, and why
 	key    *keystore.Key     // the one in use
 
-	waited bool
-	room   bool // included usage is left and still untried
+	waited, loginFailed bool
+	retryAfter          time.Duration // a temporary API throttle on this request
 }
 
-// nextKey picks the API key to use: the first with budget left that isn't failing. Without
-// one it says why.
-func (a *autoCall) nextKey() (bool, string) {
-	var whys []string
-	for _, k := range a.keys {
-		why := a.failed[k.ID]
-		if why == "" {
-			why = a.p.Plans.KeyProblem(keystore.Fingerprint(k.Secret))
-		}
-		if why == "" {
-			why = a.p.budgetProblem(k, a.app, time.Now())
-		}
-		if why == "" {
-			a.key = k
-			return true, ""
-		}
-		if !slices.Contains(whys, why) {
-			whys = append(whys, why)
-		}
-	}
-	a.key = nil
-	if len(whys) == 0 {
-		return false, "no API key is set up"
-	}
-	return false, strings.Join(whys, " and ")
-}
-
-// otherKey reports whether a key besides the one in use could pay.
-func (a *autoCall) otherKey() bool {
-	return slices.ContainsFunc(a.keys, func(k *keystore.Key) bool {
-		return k.ID != a.key.ID && a.failed[k.ID] == "" && a.p.Plans.KeyProblem(keystore.Fingerprint(k.Secret)) == "" && a.p.budgetProblem(k, a.app, time.Now()) == ""
-	})
+func (a *autoCall) session() Session {
+	return Session{Tool: a.sub.Tool, Account: a.sub.ID, Project: a.project, Model: a.model, App: a.app, Fast: a.fast, LoginFailed: a.loginFailed, DeferOverage: a.retryAfter > 0}
 }
 
 // budgetName is the budget that the key in use draws on.
@@ -197,69 +179,63 @@ const (
 func (a *autoCall) RoundTrip(req *http.Request) (*http.Response, error) {
 	var refusal *http.Response // what the CLI's own login was told, if it was refused
 	var explain *http.Response // our own words, when they say more than the refusal
-	tried := map[plan.Step]bool{}
 	drop := func() {
 		if refusal != nil {
 			refusal.Body.Close()
 		}
 	}
 	for {
-		ok, why := a.nextKey()
-		var d plan.Decision
-		if a.fast {
-			d = a.p.Plans.DecideFast(a.sub, ok, why)
-		} else {
-			d = a.p.Plans.Decide(a.sub, a.model, ok, why)
-		}
-		a.room = d.Room && !tried[plan.StepPlan]
-		step, found := plan.Step(0), false
-		for _, s := range d.Steps {
-			if !tried[s] {
-				step, found = s, true
-				break
-			}
-		}
-		if !found {
-			if explain != nil {
+		// Recheck after each retry or provider rejection. In particular another
+		// request may have used up the budget while this one waited.
+		d := a.p.Keys.Data()
+		q := a.session()
+		route := a.p.Select(req.Context(), &d, q, a.failed)
+		if len(route.Payments) == 0 {
+			if a.retryAfter > 0 && explain == nil {
 				drop()
-				a.unpaid(why)
-				return explain, nil
-			}
-			return a.nothingLeft(req, d, refusal, why), nil
-		}
-		for {
-			resp, out, note, err := a.attempt(req, step)
-			if err != nil {
-				drop()
-				return nil, err
-			}
-			if out == again {
-				if step == plan.StepKey && a.p.budgetProblem(a.key, a.app, time.Now()) != "" {
-					break // used up while waiting
-				}
-				continue
-			}
-			if out == deliver {
-				drop()
+				a.unpaid("the API key is being rate limited")
+				resp := a.message(req, http.StatusServiceUnavailable, "api_error", "The API key is being rate limited. Trying again shortly.")
+				resp.Header.Set("Retry-After", strconv.Itoa(int(a.retryAfter.Seconds())))
 				return resp, nil
 			}
-			if step == plan.StepKey {
-				a.failed[a.key.ID] = note // another key may still pay
-				if resp != nil {
-					explain = resp
-				}
-			} else {
-				// One login: being refused on included usage and on usage credits is one refusal.
-				tried[plan.StepPlan], tried[plan.StepCredits] = true, true
-				refusal = resp
+			if explain != nil {
+				drop()
+				a.unpaid(route.Why)
+				return explain, nil
 			}
-			break
+			a.unpaid(route.Why)
+			if refusal != nil && route.Other == nil {
+				return refusal, nil
+			}
+			drop()
+			msg := route.Refusal(a.ask)
+			a.rec.Error = msg
+			return a.message(req, http.StatusBadRequest, "invalid_request_error", msg), nil
+		}
+		payment := route.Payments[0]
+		a.key = payment.Key
+		resp, out, note, err := a.attempt(req, payment.Step)
+		if err != nil || out == deliver {
+			drop()
+			return resp, err
+		}
+		if out == again {
+			continue
+		}
+		if payment.Step == stepKey {
+			a.failed[a.key.ID] = note
+			if resp != nil {
+				explain = resp
+			}
+		} else {
+			// Included and extra are one login. A single rejection rules out both.
+			a.loginFailed, refusal = true, resp
 		}
 	}
 }
 
 // attempt sends the request once.
-func (a *autoCall) attempt(in *http.Request, step plan.Step) (*http.Response, outcome, string, error) {
+func (a *autoCall) attempt(in *http.Request, step paymentStep) (*http.Response, outcome, string, error) {
 	start := time.Now()
 	resp, err := a.p.Transport.RoundTrip(a.build(in, step))
 	if err != nil {
@@ -268,8 +244,13 @@ func (a *autoCall) attempt(in *http.Request, step plan.Step) (*http.Response, ou
 	if resp.StatusCode < 300 && resp.Header.Get("Content-Type") == "" && a.prov == keystore.OpenAI && a.rest == "/v1/responses" {
 		resp.Header.Set("Content-Type", "text/event-stream") // ChatGPT leaves it out
 	}
+	if a.session().freeReview() {
+		// Review traffic is visible in usage, but cannot clear a refusal,
+		// spend money or replace the interactive session's model and ID.
+		return resp, deliver, "", nil
+	}
 	var reading plan.Reading
-	if step != plan.StepKey {
+	if step != stepKey {
 		if a.prov == keystore.Anthropic {
 			reading = plan.ClaudeReading(resp.Header, a.model, start, time.Now())
 		} else {
@@ -311,7 +292,7 @@ func (a *autoCall) attempt(in *http.Request, step plan.Step) (*http.Response, ou
 	case f.replace != nil:
 		resp.Body.Close()
 		resp = f.replace
-	case out == again || out == useNext && step == plan.StepKey:
+	case out == again || out == useNext && step == stepKey:
 		resp.Body.Close()
 		resp = nil
 	}
@@ -319,7 +300,7 @@ func (a *autoCall) attempt(in *http.Request, step plan.Step) (*http.Response, ou
 }
 
 // build makes the outgoing request for one way to pay.
-func (a *autoCall) build(in *http.Request, step plan.Step) *http.Request {
+func (a *autoCall) build(in *http.Request, step paymentStep) *http.Request {
 	target := a.target(step)
 	body := a.p.learned.apply(a.prov, target, a.body)
 	a.sent = body
@@ -328,7 +309,7 @@ func (a *autoCall) build(in *http.Request, step plan.Step) *http.Request {
 	out.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
 	out.ContentLength = int64(len(body))
 	out.Header.Del("Content-Length")
-	if step != plan.StepKey {
+	if step != stepKey {
 		return out // the CLI's own request, on its own login
 	}
 	up := a.p.Upstreams[a.prov]
@@ -344,8 +325,8 @@ func (a *autoCall) build(in *http.Request, step plan.Step) *http.Request {
 	return out
 }
 
-func (a *autoCall) target(step plan.Step) string {
-	if step == plan.StepKey {
+func (a *autoCall) target(step paymentStep) string {
+	if step == stepKey {
 		return "key:" + keystore.Fingerprint(a.key.Secret)
 	}
 	return "sub:" + a.sub.ID
@@ -369,10 +350,10 @@ func dropBeta(h http.Header, prefix string) {
 
 // paid notes what paid for a delivered response. Without ok it was an ordinary error,
 // which proves nothing about limits.
-func (a *autoCall) paid(step plan.Step, reading plan.Reading, start time.Time, ok bool) {
+func (a *autoCall) paid(step paymentStep, reading plan.Reading, start time.Time, ok bool) {
 	source, label := "plan", a.sub.Name
 	switch {
-	case step == plan.StepKey:
+	case step == stepKey:
 		source, label = "api", a.budgetName()
 		k := a.key
 		a.rec.Managed, a.rec.Billing, a.rec.Account = true, store.BillingKey, a.sub.ID
@@ -381,8 +362,8 @@ func (a *autoCall) paid(step plan.Step, reading plan.Reading, start time.Time, o
 			a.p.Plans.KeyWorked(keystore.Fingerprint(k.Secret))
 			a.p.learned.clear(a.strikeKey())
 		}
-	case reading.Billed || step == plan.StepCredits && (len(reading.Windows) == 0 || spentIn(reading, a.model) ||
-		a.prov == keystore.OpenAI && a.p.Plans.Offer(a.sub, a.model).Spent != nil): // ChatGPT's headers leave out a model's own limit
+	case reading.Billed || step == stepCredits && (len(reading.Windows) == 0 || spentIn(reading, a.model) ||
+		a.prov == keystore.OpenAI && a.p.Plans.Spent(a.sub.ID, a.model) != nil): // ChatGPT's headers leave out a model's own limit
 		source, label = "credits", a.sub.Name+" usage credits"
 		a.rec.Billing = store.BillingExtra
 	default:
@@ -391,32 +372,14 @@ func (a *autoCall) paid(step plan.Step, reading plan.Reading, start time.Time, o
 			a.p.Plans.Served(a.sub.ID, a.model, start)
 		}
 	}
-	a.p.Plans.Record(a.sub, a.model, source, label, "", a.rec.RunID, a.rec.SessionID)
+	a.p.Plans.Record(a.sub, a.model, source, label, "", a.rec.RunID, a.rec.SessionID, a.fast)
 }
 
 func (a *autoCall) unpaid(why string) {
-	a.p.Plans.Record(a.sub, a.model, "none", "stopped", why, a.rec.RunID, a.rec.SessionID)
-}
-
-// nothingLeft answers when every way to pay has been used up.
-func (a *autoCall) nothingLeft(req *http.Request, d plan.Decision, refusal *http.Response, keyWhy string) *http.Response {
-	a.unpaid("")
-	if refusal != nil && d.Refusal != "" {
-		refusal.Body.Close()
+	if a.session().freeReview() {
+		return
 	}
-	if d.Refusal != "" {
-		a.rec.Error = "no usage left: " + d.Refusal
-		if d.Other != nil && a.ask {
-			d.Refusal += " To continue this conversation there, exit and press s."
-		} else if d.Other != nil {
-			d.Refusal += " To use it, run this again with --account " + d.Other.ID + "."
-		}
-		return a.message(req, http.StatusBadRequest, "invalid_request_error", d.Refusal)
-	}
-	if refusal != nil {
-		return refusal // the provider's own words, headers and reset time
-	}
-	return a.message(req, http.StatusBadRequest, "invalid_request_error", "No API budget can pay: "+keyWhy+".")
+	a.p.Plans.Record(a.sub, a.model, "none", "stopped", why, a.rec.RunID, a.rec.SessionID, a.fast)
 }
 
 // message builds an error in the provider's format.
@@ -528,7 +491,7 @@ var (
 )
 
 // judge decides what a failed attempt means.
-func (a *autoCall) judge(ctx context.Context, step plan.Step, f *failure, reading plan.Reading, start time.Time) (outcome, string) {
+func (a *autoCall) judge(ctx context.Context, step paymentStep, f *failure, reading plan.Reading, start time.Time) (outcome, string) {
 	if f.status == http.StatusBadRequest || f.inStream {
 		if a.p.learned.fix(a.prov, a.target(step), a.body, a.sent, f) {
 			return again, ""
@@ -540,7 +503,7 @@ func (a *autoCall) judge(ctx context.Context, step plan.Step, f *failure, readin
 			return useNext, "the API key can't read an encrypted part of this conversation"
 		}
 	}
-	if step == plan.StepKey {
+	if step == stepKey {
 		return a.judgeKey(ctx, f)
 	}
 	plans, id := a.p.Plans, a.sub.ID
@@ -608,7 +571,10 @@ func (a *autoCall) throttled(ctx context.Context, f *failure) (outcome, string) 
 	if a.pause(ctx, f.header) {
 		return again, ""
 	}
-	if ok, _ := a.nextKey(); ok && !a.p.Plans.Labels().NoAPICredits {
+	q := a.session()
+	q.LoginFailed = true
+	d := a.p.Keys.Data()
+	if len(a.p.Select(ctx, &d, q, a.failed).Payments) > 0 {
 		return useNext, ""
 	}
 	return deliver, a.sub.Name + " is being rate limited"
@@ -656,9 +622,6 @@ func (a *autoCall) judgeKey(ctx context.Context, f *failure) (outcome, string) {
 		if a.pause(ctx, f.header) {
 			return again, ""
 		}
-		if a.room || a.otherKey() {
-			return useNext, "the API key is being rate limited"
-		}
 		// A blip must not move the session onto paid usage credits, and a plain 429 would
 		// end the turn. A 503 makes both CLIs wait and try again. Requests that were running
 		// side by side count as one.
@@ -670,14 +633,23 @@ func (a *autoCall) judgeKey(ctx context.Context, f *failure) (outcome, string) {
 		if tooBigRe.MatchString(f.msg) || a.p.learned.strike(a.strikeKey(), gap) > maxStrikes {
 			return useNext, "the API key's rate limit is too low for this conversation"
 		}
-		f.replace = a.message(nil, http.StatusServiceUnavailable, "api_error", "The API key is being rate limited. Trying again shortly.")
-		f.replace.Header.Set("Retry-After", strconv.Itoa(int(wait.Seconds())))
-		return deliver, "the API key is being rate limited"
+		// Keep the throttle across the whole fallback chain. Another key
+		// failing permanently must not promote this request to paid extras.
+		if a.retryAfter == 0 || wait < a.retryAfter {
+			a.retryAfter = wait
+		}
+		return useNext, "the API key is being rate limited"
 	}
 	return deliver, ""
 }
 
-func (a *autoCall) strikeKey() string { return a.rec.SessionID + "|" + a.key.ID + "|" + a.model }
+func (a *autoCall) strikeKey() string {
+	id := a.rec.SessionID
+	if id == "" {
+		id = a.rec.RunID
+	}
+	return id + "|" + a.key.ID + "|" + a.model
+}
 
 func spentIn(r plan.Reading, model string) bool {
 	now := time.Now()

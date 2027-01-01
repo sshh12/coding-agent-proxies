@@ -63,14 +63,13 @@ func (s Status) title() string {
 	return "the " + s.Name + " credit"
 }
 
-// Covers reports whether the budget may pay for a request. app: it comes from Claude Code
-// used as an app rather than from `claude -p`, the Agent SDK or another program.
-func (s Status) Covers(app bool) bool { return !app || s.Credit == nil }
-
-// Problem says why the budget can't pay for a request, or "".
-func (s Status) Problem(app bool) string {
+// Problem says why a provider and request type cannot use this budget.
+// A monthly Claude credit never funds OpenAI, even on a shared budget.
+func (s Status) Problem(provider keystore.Provider, app bool) string {
 	switch {
-	case !s.Covers(app):
+	case s.Credit != nil && provider != keystore.Anthropic:
+		return s.title() + " only covers Anthropic requests"
+	case s.Credit != nil && app:
 		return s.title() + " doesn't cover interactive sessions"
 	case !s.Blocked:
 		return ""
@@ -81,12 +80,12 @@ func (s Status) Problem(app bool) string {
 }
 
 // Refusal explains why nothing can pay for a request, to whoever made it.
-func Refusal(spent []Status, app bool) string {
+func Refusal(spent []Status, provider keystore.Provider, app bool) string {
 	var parts, others []string
 	month := ""
 	for _, s := range spent {
 		if s.Credit != nil {
-			others = append(others, s.Problem(app))
+			others = append(others, s.Problem(provider, app))
 		} else if s.LimitUSD != nil {
 			parts = append(parts, fmt.Sprintf("%s, %s of %s spent", s.Name, USD(s.SpentUSD), USD(*s.LimitUSD)))
 			month = s.Month
@@ -95,7 +94,7 @@ func Refusal(spent []Status, app bool) string {
 	var out []string
 	if len(parts) > 0 {
 		out = append(out, fmt.Sprintf("Monthly API budget reached: %s in %s. "+
-			"To raise it, run `cap limit set AMOUNT` or use the dashboard (`cap ui`).", strings.Join(parts, "; "), month))
+			"To raise it, run `apx limit set AMOUNT` or use the dashboard (`apx ui`).", strings.Join(parts, "; "), month))
 	}
 	for _, o := range others {
 		out = append(out, strings.ToUpper(o[:1])+o[1:]+".")

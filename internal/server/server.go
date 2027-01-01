@@ -1,5 +1,5 @@
 // Package server wires the proxy, the JSON API, the dashboard and /metrics into
-// one HTTP server (`cap serve`).
+// one HTTP server (`apx serve`).
 package server
 
 import (
@@ -79,22 +79,23 @@ func ConfigFromEnv() Config {
 }
 
 type Server struct {
-	cfg     Config
-	keys    *keystore.Store
-	pricing atomic.Pointer[pricing.Table]
-	db      *store.DB
-	proxy   *proxy.Proxy
-	metrics *proxy.Metrics
-	updater *pricing.AutoUpdater
-	limits  *limits.Tracker
-	plans   *plan.Tracker
-	history *history.Scanner // nil = switched off
-	spend   spendCache
-	noted   struct { // the newest weekly limits written down
+	cfg       Config
+	keys      *keystore.Store
+	pricing   atomic.Pointer[pricing.Table]
+	db        *store.DB
+	proxy     *proxy.Proxy
+	metrics   *proxy.Metrics
+	updater   *pricing.AutoUpdater
+	limits    *limits.Tracker
+	plans     *plan.Tracker
+	history   *history.Scanner // nil = switched off
+	spend     spendCache
+	forecasts forecastCache
+	noted     struct { // the newest weekly limits written down
 		sync.Mutex
 		last map[string]plan.Window
 	}
-	viewTok  string // lets the widget read status and choose accounts, nothing else
+	viewTok  string // lets the widget read and refresh status
 	started  time.Time
 	shutdown chan struct{}
 	remote   bool
@@ -114,7 +115,7 @@ type PIDInfo struct {
 
 func PIDFile() string { return filepath.Join(paths.DataDir(), "cap.pid") }
 
-// StoppedFile exists while cap is stopped on purpose, so the widget doesn't start it.
+// StoppedFile exists while apx is stopped on purpose, so the widget doesn't start it.
 func StoppedFile() string { return filepath.Join(paths.DataDir(), "stopped") }
 
 func isLoopbackAddr(addr string) bool {
@@ -164,7 +165,6 @@ func New(cfg Config) (*Server, error) {
 	s.limits = limits.New(cfg.Calendar, ks.Data, db.SpendByKey)
 	s.plans = plan.NewTracker(
 		func() []keystore.Subscription { return ks.Data().Subscriptions },
-		func() keystore.Routing { return ks.Data().Routing },
 		&http.Client{
 			Transport:     proxy.NewTransport(),
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, // never take a login elsewhere
@@ -191,6 +191,7 @@ func New(cfg Config) (*Server, error) {
 		Metrics:          s.metrics,
 		Limiter:          s.limits,
 		Plans:            s.plans,
+		Runways:          s.runways,
 		ChatGPT:          proxy.DefaultChatGPT(cfg.ChatGPTUpstream),
 	}
 	s.updater = pricing.NewAutoUpdater(
@@ -361,7 +362,7 @@ type role int
 
 const (
 	roleNone role = iota
-	roleView      // the widget: status, refresh, choosing accounts
+	roleView      // the widget: status and refresh
 	roleClient
 	roleAdmin
 )

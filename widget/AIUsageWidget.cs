@@ -1,13 +1,13 @@
-// AI Usage Widget: a small desktop panel plus a tray icon that draws cap's status document.
+// AI Usage Widget: a small desktop panel plus a tray icon that draws apx's status document.
 //
-// cap owns every fact shown here (accounts, percentages, severity, notes, routing). The widget
-// polls GET /api/status, draws it, and posts two commands: /api/refresh and /api/routing. The
+// apx owns every fact shown here (accounts, percentages, severity, notes, routing). The widget
+// polls GET /api/status, draws it, and can request a refresh with POST /api/refresh. The
 // document is described in internal/server/status_types.go.
 //
 // Built by build.ps1 with the C# compiler that ships with .NET Framework, so: C# 5 only.
 //
 //   AIUsageWidget.exe                          run (a second launch brings the first to the front)
-//     --home <dir>                             cap's folder; default: the parent of ...\bin
+//     --home <dir>                             apx's folder; default: the parent of ...\bin
 //     --data <dir>                             settings, cache and log folder, for tests
 //   AIUsageWidget.exe --install | --uninstall  Startup and Start menu shortcuts
 //   AIUsageWidget.exe --exit                   ask the running widget to close, wait up to 5 s
@@ -89,7 +89,7 @@ namespace AIUsageWidget
                 using (WidgetForm form = new WidgetForm())
                 {
                     instance.Listen(form.ShowFromOutside, form.ExitFromOutside);
-                    Log.Write("started, cap home " + App.Home);
+                    Log.Write("started, apx home " + App.Home);
                     Application.Run(form);
                     Log.Write("exited");
                 }
@@ -109,7 +109,7 @@ namespace AIUsageWidget
         public static float Scale = 1f;
 
         public static string ExePath { get { return Assembly.GetExecutingAssembly().Location; } }
-        public static string CapExe { get { return Path.Combine(Home, "bin", "cap.exe"); } }
+        public static string ApxExe { get { return Path.Combine(Home, "bin", "apx.exe"); } }
 
         static App()
         {
@@ -164,7 +164,7 @@ namespace AIUsageWidget
     {
         const int MaxBytes = 200 * 1024;
         static readonly object gate = new object();
-        public static string Secret = "";   // cap's token: blanked if an error message ever contains it
+        public static string Secret = "";   // apx's token: blanked if an error message ever contains it
 
         public static void Write(string message)
         {
@@ -277,7 +277,7 @@ namespace AIUsageWidget
     // ---- The status document ---------------------------------------------------------------------
 
     // Reads loosely on purpose: a missing, null or oddly typed field becomes empty and unknown fields
-    // are ignored, so cap can add to the document without breaking an older widget.
+    // are ignored, so apx can add to the document without breaking an older widget.
     static class Json
     {
         public static Dictionary<string, object> Parse(string text)
@@ -349,12 +349,12 @@ namespace AIUsageWidget
 
     sealed class Route
     {
-        public readonly string Tool, Command, Source, SourceName, Model, Note;
+        public readonly string Command, Source, SourceName, Model, Note;
         public readonly DateTime? LastUsed;
 
         public Route(Dictionary<string, object> d)
         {
-            Tool = Json.Str(d, "tool"); Command = Json.Str(d, "command"); Source = Json.Str(d, "source");
+            Command = Json.Str(d, "command"); Source = Json.Str(d, "source");
             SourceName = Json.Str(d, "source_name"); Model = Json.Str(d, "model"); Note = Json.Str(d, "note");
             LastUsed = Json.Time(d, "last_used");
         }
@@ -365,17 +365,16 @@ namespace AIUsageWidget
 
     sealed class Account
     {
-        public readonly string Id, Kind, Tool, Name, Command, Plan, Status, Note, Severity;
-        public readonly bool Current;
+        public readonly string Name, Command, Plan, Status, Note, Severity;
         public readonly DateTime? CheckedAt;
         public readonly double? Percent;
         public readonly List<Row> Rows = new List<Row>();
 
         public Account(Dictionary<string, object> d)
         {
-            Id = Json.Str(d, "id"); Kind = Json.Str(d, "kind"); Tool = Json.Str(d, "tool"); Name = Json.Str(d, "name");
+            Name = Json.Str(d, "name");
             Command = Json.Str(d, "command"); Plan = Json.Str(d, "plan"); Status = Json.Str(d, "status");
-            Note = Json.Str(d, "note"); Severity = Json.Str(d, "severity"); Current = Json.Bool(d, "current");
+            Note = Json.Str(d, "note"); Severity = Json.Str(d, "severity");
             CheckedAt = Json.Time(d, "checked_at"); Percent = Json.Num(d, "percent");
             foreach (Dictionary<string, object> r in Json.List(d, "rows")) Rows.Add(new Row(r));
         }
@@ -478,7 +477,7 @@ namespace AIUsageWidget
         public readonly int Width;
         readonly Font title, body, bold, small, mono;
         readonly SolidBrush text = new SolidBrush(TextColor), dim = new SolidBrush(DimColor), track = new SolidBrush(TrackColor),
-            chip = new SolidBrush(ChipColor), amber = new SolidBrush(Warning), red = new SolidBrush(Critical), accent = new SolidBrush(Normal);
+            chip = new SolidBrush(ChipColor), amber = new SolidBrush(Warning), red = new SolidBrush(Critical);
         readonly Pen divider;
         readonly StringFormat left, right, wrap;
         readonly Bitmap measureBitmap = new Bitmap(1, 1);
@@ -557,7 +556,7 @@ namespace AIUsageWidget
             return (int)Math.Ceiling(y + 5 * S);
         }
 
-        // "claude-auto > Side project         claude-fable-5-2", then the note.
+        // "apx claude > Side project         claude-fable-5-2", then the note.
         float DrawRoute(Route r, float x, float y, float w)
         {
             float end = x + w, cx = x + DrawChip(r.Command, x, y, w * 0.45f);
@@ -592,7 +591,6 @@ namespace AIUsageWidget
             if (over > 0) { float cut = Math.Min(over, Math.Max(0, nameW - 110 * S)); nameW -= cut; over -= cut; }
             if (over > 0) chipW -= Math.Min(over, Math.Max(0, chipW - 60 * S));
 
-            if (a.Current && draw) Pill(accent, x - 7 * S, y + 3 * S, 3 * S, 13 * S, true);   // new auto sessions start here
             Left(a.Name, title, text, x, y, nameW);
             float cx = x + nameW + gap;
             cx += DrawChip(a.Command, cx, y + 2.5f * S, chipW);
@@ -615,7 +613,7 @@ namespace AIUsageWidget
 
         float DrawBarRow(Row r, bool grey, float x, float y, float w)
         {
-            // A window that has passed its reset since cap last looked starts again at zero.
+            // A window that has passed its reset since apx last looked starts again at zero.
             bool known = r.Percent != null, rolled = known && r.ResetsAt != null && r.ResetsAt.Value <= now;
             double p = known && !rolled ? Math.Max(0, Math.Min(100, r.Percent.Value)) : 0;
             string severity = rolled ? "normal" : r.Severity, value = rolled ? "0%" : r.Value;
@@ -775,12 +773,12 @@ namespace AIUsageWidget
 
         public void Dispose()
         {
-            foreach (IDisposable d in new IDisposable[] { title, body, bold, small, mono, text, dim, track, chip, amber, red, accent, divider, left, right, wrap, measure, measureBitmap })
+            foreach (IDisposable d in new IDisposable[] { title, body, bold, small, mono, text, dim, track, chip, amber, red, divider, left, right, wrap, measure, measureBitmap })
                 d.Dispose();
         }
     }
 
-    // ---- Talking to cap --------------------------------------------------------------------------
+    // ---- Talking to apx --------------------------------------------------------------------------
 
     enum Link { Unknown, Ok, Down, Slow, Denied, Failed }
 
@@ -793,12 +791,12 @@ namespace AIUsageWidget
     }
 
     // Blocking calls: always used from a worker thread, one at a time.
-    sealed class CapClient
+    sealed class ApxClient
     {
         const int TimeoutMs = 5000;
         string url = "", token = "";
 
-        // cap writes this file at start and may change it at any time. True when it differs from before.
+        // apx writes this file at start and may change it at any time. True when it differs from before.
         bool ReadConfig()
         {
             string path = Path.Combine(App.Home, "data", "widget.json");
@@ -814,23 +812,23 @@ namespace AIUsageWidget
             catch (Exception e) { Log.Write("widget.json unreadable: " + e.GetType().Name); return false; }
         }
 
-        // A cap that moved or changed its token is found again within the same call.
-        public Reply Send(string method, string path, string body)
+        // An apx that moved or changed its token is found again within the same call.
+        public Reply Send(string method, string path)
         {
             if (url == "") ReadConfig();
-            Reply r = SendOnce(method, path, body, true);
+            Reply r = SendOnce(method, path, true);
             bool lost = r.Link == Link.Down || r.Link == Link.Slow || r.Link == Link.Denied;
-            if (lost && ReadConfig() && r.Link != Link.Slow) r = SendOnce(method, path, body, true);
+            if (lost && ReadConfig() && r.Link != Link.Slow) r = SendOnce(method, path, true);
             return r;
         }
 
         public bool Healthy()
         {
             ReadConfig();
-            return SendOnce("GET", "/healthz", null, false).Http != 0;
+            return SendOnce("GET", "/healthz", false).Http != 0;
         }
 
-        Reply SendOnce(string method, string path, string body, bool wantDoc)
+        Reply SendOnce(string method, string path, bool wantDoc)
         {
             Reply r = new Reply();
             if (url == "") { r.Link = Link.Down; r.Error = "no data\\widget.json"; return r; }
@@ -844,16 +842,7 @@ namespace AIUsageWidget
                 q.ServicePoint.Expect100Continue = false;
                 if (wantDoc) q.Headers["Authorization"] = "Bearer " + token;
                 deadline = new System.Threading.Timer(delegate { q.Abort(); }, null, TimeoutMs, Timeout.Infinite);   // for the whole exchange
-                if (method == "POST")
-                {
-                    byte[] bytes = Encoding.UTF8.GetBytes(body ?? "");
-                    q.ContentLength = bytes.Length;
-                    if (bytes.Length > 0)
-                    {
-                        q.ContentType = "application/json";
-                        using (Stream s = q.GetRequestStream()) s.Write(bytes, 0, bytes.Length);
-                    }
-                }
+                if (method == "POST") q.ContentLength = 0;
                 using (HttpWebResponse a = (HttpWebResponse)q.GetResponse())
                 using (StreamReader reader = new StreamReader(a.GetResponseStream(), Encoding.UTF8))
                 {
@@ -875,12 +864,12 @@ namespace AIUsageWidget
             return r;
         }
 
-        // Runs cap.exe without a window and waits for it. Returns "" or what went wrong.
-        public static string RunCap(string command)
+        // Runs apx.exe without a window and waits for it. Returns "" or what went wrong.
+        public static string RunApx(string command)
         {
             try
             {
-                ProcessStartInfo i = new ProcessStartInfo(App.CapExe, command);
+                ProcessStartInfo i = new ProcessStartInfo(App.ApxExe, command);
                 i.UseShellExecute = false; i.CreateNoWindow = true;
                 i.WorkingDirectory = App.Home;
                 i.EnvironmentVariables["CAP_HOME"] = App.Home;
@@ -930,7 +919,7 @@ namespace AIUsageWidget
         }
     }
 
-    // The last document exactly as cap sent it, for the first paint after login.
+    // The last document exactly as apx sent it, for the first paint after login.
     static class Cache
     {
         static readonly object gate = new object();
@@ -1045,7 +1034,7 @@ namespace AIUsageWidget
             }
             else if (!App.Offline)
             {
-                r = new CapClient().Send("GET", "/api/status", null);
+                r = new ApxClient().Send("GET", "/api/status");
                 f.Doc = r.Doc;
             }
             if (App.Offline) r.Link = Link.Down;
@@ -1081,20 +1070,7 @@ namespace AIUsageWidget
             if (f.Banner != "" && lastUpdate != null && working == "") f.Banner += " Last update " + Words.Age(lastUpdate, f.Now) + ".";
             f.Empty = working != "" ? "" : link == Link.Unknown ? "Connecting to the local proxy\u2026"
                 : link == Link.Down ? "Right-click and choose Start local proxy."
-                : link == Link.Ok ? "No accounts yet. Run \"cap accounts detect\" to add your Claude and Codex logins." : "";
-        }
-    }
-
-    // Draws a dot instead of a tick beside the chosen one of several.
-    sealed class MenuRenderer : ToolStripProfessionalRenderer
-    {
-        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
-        {
-            if (e.Item.AccessibleRole != AccessibleRole.RadioButton) { base.OnRenderItemCheck(e); return; }
-            float d = e.ImageRectangle.Height * 0.4f;
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            e.Graphics.FillEllipse(e.Item.Enabled ? SystemBrushes.MenuText : SystemBrushes.GrayText,
-                e.ImageRectangle.X + (e.ImageRectangle.Width - d) / 2, e.ImageRectangle.Y + (e.ImageRectangle.Height - d) / 2, d, d);
+                : link == Link.Ok ? "No accounts yet. Run \"apx accounts detect\" to add your Claude and Codex logins." : "";
         }
     }
 
@@ -1102,10 +1078,10 @@ namespace AIUsageWidget
 
     sealed class WidgetForm : Form
     {
-        sealed class Job { public string Method, Path, Body, Failure; }
+        sealed class Job { public string Method, Path; }
 
         readonly Settings settings = Settings.Load();
-        readonly CapClient client = new CapClient();
+        readonly ApxClient client = new ApxClient();
         readonly Timer timer = new Timer();
         readonly Queue<Job> waiting = new Queue<Job>();
         readonly NotifyIcon tray = new NotifyIcon();
@@ -1113,11 +1089,10 @@ namespace AIUsageWidget
         readonly ToolStripMenuItem miRefresh = new ToolStripMenuItem("Refresh now"), miDashboard = new ToolStripMenuItem("Open dashboard"),
             miProxy = new ToolStripMenuItem("Start local proxy"), miShow = new ToolStripMenuItem("Hide widget"),
             miTop = new ToolStripMenuItem("Always on top"), miStartup = new ToolStripMenuItem("Start with Windows"), miExit = new ToolStripMenuItem("Exit");
-        readonly List<ToolStripMenuItem> toolMenus = new List<ToolStripMenuItem>();
         Painter painter;
         float scale;
 
-        // What cap last said, and how the connection is doing.
+        // What apx last said, and how the connection is doing.
         Doc doc;
         string docText = "";
         DateTime? lastUpdate;
@@ -1190,7 +1165,7 @@ namespace AIUsageWidget
             base.OnShown(e);
             shownBefore = true;
             Update();                   // the cached document is on screen before anything else happens
-            StartCapIfNeeded();
+            StartApxIfNeeded();
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
@@ -1329,7 +1304,7 @@ namespace AIUsageWidget
             timer.Stop();
             ThreadPool.QueueUserWorkItem(delegate
             {
-                Reply r = client.Send(job.Method, job.Path, job.Body);
+                Reply r = client.Send(job.Method, job.Path);
                 if (r.Doc != null) Cache.Save(r.Text, false);
                 Post(delegate { Finish(job, r); });
             });
@@ -1343,19 +1318,18 @@ namespace AIUsageWidget
             {
                 string t = Cache.WithoutClock(r.Text);
                 changed = t != docText || link != Link.Ok;
-                if (link != Link.Ok) Log.Write("connected to cap");
+                if (link != Link.Ok) Log.Write("connected to apx");
                 doc = r.Doc; docText = t; lastUpdate = DateTime.UtcNow; link = Link.Ok; failures = 0;
             }
             else if (command)
             {
-                // The poll that follows decides whether cap is gone; this only failed one command.
+                // The poll that follows decides whether apx is gone; this only failed one command.
                 Log.Write(job.Path + " failed: " + r.Error);
-                if (job.Failure != null) { Notify(job.Failure); changed = true; }
             }
-            else if (++failures > 1 || link == Link.Unknown)   // a restart of cap takes about a second: ask twice before saying so
+            else if (++failures > 1 || link == Link.Unknown)   // a restart of apx takes about a second: ask twice before saying so
             {
                 changed = link != r.Link;
-                if (changed) Log.Write("no status from cap: " + r.Error);
+                if (changed) Log.Write("no status from apx: " + r.Error);
                 link = r.Link; http = r.Http;
             }
             if (notice != "" && DateTime.UtcNow > noticeUntil) { notice = ""; changed = true; }
@@ -1384,17 +1358,9 @@ namespace AIUsageWidget
             Send(new Job { Method = "POST", Path = "/api/refresh" });
         }
 
-        void ChooseAccount(string tool, string id)
-        {
-            Dictionary<string, object> current = new Dictionary<string, object>(), body = new Dictionary<string, object>();
-            current[tool] = id;
-            body["current"] = current;
-            Send(new Job { Method = "POST", Path = "/api/routing", Body = new JavaScriptSerializer().Serialize(body), Failure = "Couldn't switch accounts." });
-        }
-
         // At launch only. Later restarts are the user's call (a menu item), because an installer may have
-        // stopped cap for a moment; the marker says it was stopped on purpose.
-        void StartCapIfNeeded()
+        // stopped apx for a moment; the marker says it was stopped on purpose.
+        void StartApxIfNeeded()
         {
             busy = true;
             ThreadPool.QueueUserWorkItem(delegate
@@ -1418,12 +1384,12 @@ namespace AIUsageWidget
             Redraw();
             ThreadPool.QueueUserWorkItem(delegate
             {
-                string error = CapClient.RunCap(command);
-                Log.Write("ran cap " + command + (error == "" ? "" : ": " + error));
+                string error = ApxClient.RunApx(command);
+                Log.Write("ran apx " + command + (error == "" ? "" : ": " + error));
                 Post(delegate
                 {
                     working = "";
-                    if (error != "") Notify(File.Exists(App.CapExe) ? "Couldn't " + command + " the local proxy." : "The local proxy isn't installed. Run its installer again.");
+                    if (error != "") Notify(File.Exists(App.ApxExe) ? "Couldn't " + command + " the local proxy." : "The local proxy isn't installed. Run its installer again.");
                     Redraw();
                     Poll();
                 });
@@ -1434,9 +1400,9 @@ namespace AIUsageWidget
         {
             ThreadPool.QueueUserWorkItem(delegate
             {
-                string error = CapClient.RunCap("ui");
+                string error = ApxClient.RunApx("ui");
                 if (error == "") return;
-                Log.Write("cap ui: " + error);
+                Log.Write("apx ui: " + error);
                 Post(delegate { Notify("Couldn't open the dashboard."); Redraw(); });
             });
         }
@@ -1445,7 +1411,6 @@ namespace AIUsageWidget
 
         void BuildMenu()
         {
-            ToolStripManager.Renderer = new MenuRenderer();   // submenus use it too
             menu.Items.AddRange(new ToolStripItem[] { miRefresh, miDashboard, miProxy, new ToolStripSeparator(), miShow, miTop, miStartup, new ToolStripSeparator(), miExit });
             miRefresh.Click += delegate { RefreshNow(); };
             miDashboard.Click += delegate { OpenDashboard(); };
@@ -1470,33 +1435,6 @@ namespace AIUsageWidget
             miShow.Text = Visible ? "Hide widget" : "Show widget";
             miTop.Checked = TopMost;
             miStartup.Checked = Shortcuts.StartsWithWindows;
-
-            foreach (ToolStripMenuItem old in toolMenus) { menu.Items.Remove(old); old.Dispose(); }
-            toolMenus.Clear();
-            if (doc == null) return;
-            List<string> tools = new List<string>();
-            foreach (Account a in doc.Accounts) if (a.Kind == "plan" && a.Tool != "" && !tools.Contains(a.Tool)) tools.Add(a.Tool);
-            foreach (string t in tools)
-            {
-                string tool = t, command = t;
-                foreach (Route r in doc.Routes) if (r.Tool == t && r.Command != "") command = r.Command;
-                ToolStripMenuItem sub = new ToolStripMenuItem(("New " + command + " sessions use").Replace("&", "&&"));
-                foreach (Account a in doc.Accounts)
-                {
-                    if (a.Kind != "plan" || a.Tool != t) continue;
-                    string id = a.Id;
-                    bool current = a.Current;
-                    ToolStripMenuItem item = new ToolStripMenuItem(a.Name.Replace("&", "&&"));
-                    item.Checked = current;
-                    item.AccessibleRole = AccessibleRole.RadioButton;   // MenuRenderer draws a dot for these
-                    item.Click += delegate { if (!current) ChooseAccount(tool, id); };
-                    sub.DropDownItems.Add(item);
-                }
-                if (sub.DropDownItems.Count < 2) { sub.Dispose(); continue; }
-                sub.Enabled = link == Link.Ok && working == "";
-                menu.Items.Insert(menu.Items.IndexOf(miProxy) + 1 + toolMenus.Count, sub);
-                toolMenus.Add(sub);
-            }
         }
 
         // ---- showing, hiding, mouse and keyboard

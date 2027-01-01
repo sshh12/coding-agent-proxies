@@ -43,7 +43,7 @@ func weeklyRate(points []limitPoint, from, now time.Time, used float64) float64 
 			since = from
 		}
 		if points[0].T.After(since) && points[0].T.Sub(from) > 15*time.Minute {
-			// No coverage before cap's first reading. Don't turn the previous
+			// No coverage before apx's first reading. Don't turn the previous
 			// days' consumption into a burst in the last hour.
 			since, base = points[0].T, points[0].Used
 		}

@@ -195,9 +195,8 @@ if (widgetToggle) {
 
 let statusDoc = null;
 let statusSeq = 0, statusShown = 0; // drop an answer that is older than the one on screen
-let statusPosts = 0, statusPolling = false, routingSaves = 0;
+let statusPosts = 0, statusPolling = false;
 let clockSkew = 0; // server clock minus browser clock
-let switching = null; // {id, error} while an account change is running or has failed
 
 const ICONS = {
   warn: ["M8 1.6 15 14.2H1Z", "M8 6.2v3.6M8 11.7v.6"],
@@ -276,7 +275,7 @@ function routeLine(r, now) {
   } else if (r.source === "none") {
     paying = [icon("crit"), el("strong", { text: "Refused" }), el("span", { class: "muted", text: " · nothing could pay for the last request" })];
   } else {
-    paying = [el("span", { class: "muted", text: "No recent requests." + (r.current_name ? ` New sessions start on ${r.current_name}.` : "") })];
+    paying = [el("span", { class: "muted", text: "No recent requests." })];
   }
   return el("div", { class: "route", "data-k": r.tool },
     el("code", { text: r.command || r.tool }),
@@ -339,15 +338,11 @@ function budgetRow(a, r) {
   return r.percent >= 98.9 ? { ...out, percent: 100 } : { ...out, severity: "normal", resets_at: credit ? null : r.resets_at };
 }
 
-function accountCard(a, now, choice) {
+function accountCard(a, now) {
   const old = ["stale", "signin", "error"].includes(a.status);
   const [mark, fallback] = STATUS[a.status] || ["info", ""];
   const note = a.note || fallback;
-  const sw = switching && switching.id === a.id ? switching : null;
-  let pick = null;
-  if (a.current) pick = el("span", { class: "marker", "data-k": "marker", tabindex: -1 }, icon("check"), "New sessions start here");
-  else if (choice) pick = el("button", { class: "btn small", "data-k": "use", "data-use": a.id, "data-tool": a.tool, "aria-label": `Use ${a.name} for new sessions`, title: "Only new sessions change. Open ones stay where they are.", text: sw && !sw.error ? "Switching…" : "Use for new sessions" });
-  else if (a.kind === "budget") pick = el("button", { class: "btn small", "data-k": "edit", "data-edit": "", "aria-label": `Edit ${a.name}`, title: "Opens the API Keys tab", text: "Edit" });
+  const pick = a.kind === "budget" ? el("button", { class: "btn small", "data-k": "edit", "data-edit": "", "aria-label": `Edit ${a.name}`, title: "Opens the API Keys tab", text: "Edit" }) : null;
   const checked = a.checked_at
     ? [old ? "Numbers from " : "Checked ", timeEl(a.checked_at, ago(now - Date.parse(a.checked_at)))]
     : ["Not checked yet"];
@@ -358,7 +353,6 @@ function accountCard(a, now, choice) {
       pick),
     el("p", { class: "acct-sub muted" }, a.command ? el("code", { text: a.command }) : null, el("span", {}, ...checked)),
     note ? el("p", { class: "note", "data-k": "note" }, icon(mark), el("span", {}, ...withCode(note))) : null,
-    sw && sw.error ? el("p", { class: "note err-text", "data-k": "err", role: "alert", text: `Couldn't switch: ${sw.error}` }) : null,
     ...(a.rows || []).map((r) => meterRow(a.kind === "budget" ? budgetRow(a, r) : r, now)),
     (a.rows || []).length || note ? null : el("p", { class: "muted", text: "No usage reported yet." }));
 }
@@ -375,24 +369,12 @@ function eventRow(e, i, now) {
 
 function renderAccounts() {
   const now = Date.now() + clockSkew;
-  const { routes, accounts, events, routing } = statusDoc;
-  const plans = {};
-  for (const a of accounts || []) if (a.kind === "plan") plans[a.tool] = (plans[a.tool] || 0) + 1;
-
-  const active = document.activeElement;
-  const card = active && active.closest("#account-list .acct");
-  patch("routes", (routes || []).length ? routes.map((r) => routeLine(r, now)) : [el("p", { class: "muted" }, "No subscriptions are set up yet. Run ", el("code", { text: "cap accounts detect" }), " to add your Claude and Codex logins.")]);
-  patch("account-list", (accounts || []).length ? accounts.map((a) => accountCard(a, now, a.kind === "plan" && plans[a.tool] > 1))
+  const { routes, accounts, events } = statusDoc;
+  updatePreviewAccounts();
+  patch("routes", (routes || []).length ? routes.map((r) => routeLine(r, now)) : [el("p", { class: "muted" }, "No subscriptions are set up yet. Run ", el("code", { text: "apx accounts detect" }), " to add your Claude and Codex logins.")]);
+  patch("account-list", (accounts || []).length ? accounts.map((a) => accountCard(a, now))
     : [el("div", { class: "card", "data-k": "empty" }, el("p", { class: "muted", text: "No subscriptions or budgets yet." }))]);
   patch("events", (events || []).length ? [el("ul", { class: "events" }, ...events.map((e, i) => eventRow(e, i, now)))] : [el("p", { class: "muted", text: "No switches yet." })]);
-  if (card && active !== document.activeElement) { // the focused button gave way to the marker, or its card moved
-    const target = active.isConnected ? active : card.isConnected ? card.querySelector(".marker, button") : null;
-    if (target) target.focus({ preventScroll: true });
-  }
-  if (!routingSaves) {
-    document.getElementById("use-api").checked = !(routing && routing.no_api_credits);
-    document.getElementById("use-extra").checked = !(routing && routing.no_usage_credits);
-  }
 }
 
 async function fetchStatus(path, body) {
@@ -419,6 +401,7 @@ function accountsMessage(text, isError) {
 async function loadAccounts() {
   if (statusPosts || statusPolling) return;
   statusPolling = true;
+  loadRules();
   try {
     await fetchStatus("/api/status");
     accountsMessage("");
@@ -446,43 +429,138 @@ document.getElementById("acc-refresh").addEventListener("click", async (e) => {
   b.textContent = "Refresh";
 });
 
-document.getElementById("account-list").addEventListener("click", async (e) => {
-  if (e.target.closest("[data-edit]")) { setTab("keys"); return; }
-  const b = e.target.closest("button[data-use]");
-  if (!b || (switching && !switching.error)) return;
-  const { use: id, tool } = b.dataset;
-  switching = { id };
-  renderAccounts();
-  try {
-    await postStatus("/api/routing", { current: { [tool]: id } });
-    switching = null;
-    const a = (statusDoc.accounts || []).find((x) => x.id === id);
-    document.getElementById("acc-live").textContent = a ? `New ${tool}-auto sessions start on ${a.name}.` : "";
-  } catch (err) {
-    const failed = switching = { id, error: err.message };
-    setTimeout(() => { if (switching === failed) { switching = null; renderAccounts(); } }, 20000);
-  }
-  renderAccounts();
+document.getElementById("account-list").addEventListener("click", (e) => {
+  if (e.target.closest("[data-edit]")) setTab("keys");
 });
 
-for (const [id, field] of [["use-api", "no_api_credits"], ["use-extra", "no_usage_credits"]]) {
-  document.getElementById(id).addEventListener("change", async (e) => {
-    const out = document.getElementById("routing-msg");
-    routingSaves++;
-    out.className = "result muted";
-    out.textContent = "Saving…";
-    try {
-      await postStatus("/api/routing", { [field]: !e.target.checked });
-      out.className = "result ok-text";
-      out.textContent = "Saved.";
-    } catch (err) {
-      out.className = "result err-text";
-      out.textContent = `Not saved: ${err.message}`;
-    }
-    routingSaves--;
-    if (statusDoc) renderAccounts(); // shows what is really set, also after a failure
-  });
+// ---------- routing rules ---------------------------------------------------------------
+// Keep drafts separate from the polled document. CLI changes appear automatically
+// unless the editor is open, in which case saving checks the original revision.
+const ruleCode = document.getElementById("rules-code");
+const ruleInput = document.getElementById("rules-input");
+const editRules = document.getElementById("rules-edit");
+const saveRules = document.getElementById("rules-save");
+const cancelRules = document.getElementById("rules-cancel");
+const ruleActions = document.getElementById("rules-actions");
+const rulePreview = document.getElementById("rules-preview");
+const ruleDecision = document.getElementById("rules-decision");
+let savedRules = null, ruleVersion = 0, previewVersion = 0;
+
+function updatePreviewAccounts() {
+  const { tool, sub, fast } = rulePreview.elements;
+  const codex = tool.value === "codex";
+  fast.disabled = fast.parentElement.hidden = codex;
+  const options = (statusDoc?.accounts || []).filter(a => a.kind === "plan" && a.tool === (codex ? "codex" : "claude"));
+  const key = JSON.stringify(options.map(a => [a.id, a.name]));
+  if (key === sub.dataset.options) return;
+  const current = sub.value;
+  sub.dataset.options = key;
+  sub.replaceChildren(new Option("Automatic login", ""), ...options.map(a => new Option(a.name + " (" + a.id + ")", a.id)));
+  if (options.some(a => a.id === current)) sub.value = current;
+  else if (current) {
+    previewVersion++;
+    ruleDecision.replaceChildren();
+  }
 }
+
+function renderRules(rules) {
+  savedRules = rules;
+  const lines = rules.trimEnd().split("\n").map((line) => {
+    const row = el("span", { class: "rule-line" });
+    for (const token of line.match(/"[^"]*"|#.*|[\w.%-]+|[^\w.#"%-]+|"/g) || []) {
+      const kind = token.startsWith("#") ? "comment"
+        : /^(start|live|handoff)$/.test(token) && line.trim().startsWith(token) ? "phase"
+        : /^(if|unless|by|and|not|off)$/.test(token) ? "keyword"
+        : /^(login|included|api_credit|api_budget|usage_credits)$/.test(token) ? "source" : "";
+      row.append(kind ? el("span", { class: kind, text: token }) : token);
+    }
+    return row;
+  });
+  ruleCode.replaceChildren(...lines);
+  editRules.disabled = rulePreview.querySelector("button").disabled = false;
+  ruleDecision.replaceChildren();
+  previewVersion++;
+}
+
+async function loadRules() {
+  if (!ruleInput.hidden) return;
+  const version = ++ruleVersion;
+  try {
+    const doc = await api("/api/routing");
+    if (version !== ruleVersion || !ruleInput.hidden || doc.rules === savedRules) return;
+    renderRules(doc.rules);
+    say("routing-msg", "");
+  } catch (err) {
+    if (version === ruleVersion) say("routing-msg", err.message, "err-text");
+  }
+}
+
+function editingRules(editing) {
+  ruleVersion++;
+  previewVersion++;
+  ruleDecision.replaceChildren();
+  say("routing-msg", "");
+  editRules.hidden = ruleCode.hidden = editing;
+  ruleActions.hidden = ruleInput.hidden = !editing;
+  if (editing) {
+    ruleInput.value = savedRules;
+    ruleInput.rows = Math.max(12, Math.min(32, savedRules.trimEnd().split("\n").length + 1));
+    ruleInput.focus({ preventScroll: true });
+  } else editRules.focus({ preventScroll: true });
+}
+
+editRules.onclick = () => editingRules(true);
+cancelRules.onclick = () => { editingRules(false); loadRules(); };
+saveRules.onclick = async () => {
+  ruleInput.readOnly = saveRules.disabled = cancelRules.disabled = true;
+  try {
+    const result = await api("/api/routing", {
+      method: "POST", body: JSON.stringify({ rules: ruleInput.value, previous: savedRules }),
+    });
+    renderRules(result.rules);
+    editingRules(false);
+    say("routing-msg", "Rules saved.", "ok-text");
+  } catch (err) {
+    say("routing-msg", err.message, "err-text");
+    ruleInput.focus();
+  } finally {
+    ruleInput.readOnly = saveRules.disabled = cancelRules.disabled = false;
+  }
+};
+ruleInput.onkeydown = (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); saveRules.click(); }
+};
+rulePreview.oninput = ruleInput.oninput = () => {
+  updatePreviewAccounts();
+  previewVersion++;
+  ruleDecision.replaceChildren();
+  say("routing-msg", "");
+};
+rulePreview.onsubmit = async (e) => {
+  e.preventDefault();
+  const version = ++previewVersion;
+  const query = new URLSearchParams(new FormData(rulePreview));
+  if (query.get("tool") === "print") {
+    query.set("tool", "claude");
+    query.set("once", "1");
+  }
+  ruleDecision.textContent = "Checking rules…";
+  try {
+    const d = await api("/api/routing/preview?" + query, {
+      method: "POST", body: JSON.stringify({ rules: ruleInput.hidden ? savedRules : ruleInput.value }),
+    });
+    if (version !== previewVersion) return;
+    const line = (label, value) => el("div", {}, el("strong", { text: label }), " ", value);
+    ruleDecision.replaceChildren(
+      ...(d.project ? [line("Project", d.project)] : []),
+      line("Start", d.name + (d.account === d.project_account ? " · last used here" : "")),
+      line("Live", (d.payments || []).join(" → ") || "No eligible source"),
+      line("Handoff", d.other ? (query.has("once") ? "Rerun with --account " + d.other : "Offer " + d.other + " on interactive exit") : "None now"),
+      ...[d.spent, ...(d.skipped || [])].filter(Boolean).map((text) => el("div", { class: "rule-note", text })));
+  } catch (err) {
+    if (version === previewVersion) ruleDecision.replaceChildren(el("span", { class: "err-text", text: err.message }));
+  }
+};
 
 // ---------- account settings -----------------------------------------------------------
 // Accounts of one program can have different settings. This says so, and copies one account's
@@ -579,16 +657,14 @@ function aliasEditor(a, accounts, changed) {
 function subscriptionForm(a, accounts) {
   const name = el("input", { type: "text", name: "name", value: a.name, required: true, spellcheck: "false" });
   const aliases = aliasEditor(a, accounts, changed);
-  const example = () => `${a.tool}-auto --account ${a.aliases[0]}`;
+  const example = () => `apx ${a.tool} --account ${a.aliases[0]}`;
   const command = el("code", { text: example() });
   const msg = el("span", { role: "status" });
   const save = el("button", { type: "submit", class: "btn primary", text: "Save", disabled: true });
   const fields = el("fieldset", { class: "form", "aria-label": a.name },
     el("label", {}, "Display name", name), aliases.field, save);
-  const choose = el("button", { type: "button", class: "btn small", "data-default": a.id, disabled: a.current,
-    text: a.current ? "Default for new sessions" : "Make default" });
   const form = el("form", { class: "subscription", "data-tool": a.tool, autocomplete: "off" },
-    el("div", { class: "acct-head" }, el("h3", { text: PROGRAM[a.tool] }), a.plan ? el("span", { class: "badge", text: a.plan }) : null, choose),
+    el("div", { class: "acct-head" }, el("h3", { text: PROGRAM[a.tool] }), a.plan ? el("span", { class: "badge", text: a.plan }) : null),
     fields,
     el("div", { class: "actions" }, command, msg));
   function say(text, error = false) {
@@ -616,19 +692,6 @@ function subscriptionForm(a, accounts) {
       if (!syncOpen) loadSync();
     } catch (err) { say(err.message, true); }
     finally { fields.disabled = false; }
-  };
-  choose.onclick = async () => {
-    const buttons = subscriptions.querySelectorAll(`[data-tool="${a.tool}"] [data-default]`);
-    let current = [...buttons].find((b) => b.disabled);
-    for (const b of buttons) b.disabled = true;
-    try {
-      await postStatus("/api/routing", { current: { [a.tool]: a.id } });
-      current = choose;
-      for (const b of buttons) b.textContent = b === choose ? "Default for new sessions" : "Make default";
-      say("New sessions will use this account.");
-      if (!syncOpen) loadSync();
-    } catch (err) { say(err.message, true); }
-    finally { for (const b of buttons) b.disabled = b === current; }
   };
   return form;
 }
@@ -722,7 +785,7 @@ document.getElementById("sync-list").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-sync]");
   if (b) {
     const t = syncDoc.tools.find((x) => x.tool === b.dataset.sync);
-    syncOpen = { tool: t.tool, from: (t.accounts.find((a) => a.current && !a.error) || t.accounts.find((a) => !a.error) || t.accounts[0]).id };
+    syncOpen = { tool: t.tool, from: (t.accounts.find((a) => !a.error) || t.accounts[0]).id };
     syncDone = {};
     compareSync();
     document.querySelector("#sync-list select")?.focus({ preventScroll: true });
@@ -905,7 +968,7 @@ function renderHistory() {
     ? [el("p", { class: "note" }, icon("info"), el("span", { text: `Still reading older conversations on this PC${h.files_left ? `: ${h.files_left.toLocaleString()} of ${n(h.files || h.files_left, "file", "files")} left` : ""}. These numbers go up until that's done.` }))] : []);
   patch("history-scope", [
     ...withCode(h.state === "off"
-      ? "Counts only sessions started with `claude-auto` or `codex-auto`, because reading other conversations on this PC is turned off."
+      ? "Counts only sessions started with `apx claude` or `apx codex`, because reading other conversations on this PC is turned off."
       : "Counts all Claude Code and Codex sessions on this PC. The apps, the website and other computers only count toward the subscription limits on the Overview tab."),
     h.state !== "off" && h.compressed > 0 ? ` ${n(h.compressed, "older Codex conversation is", "older Codex conversations are")} compressed and can't be read, so ${h.compressed === 1 ? "it isn't" : "they aren't"} counted.` : ""]);
 }
@@ -1751,14 +1814,14 @@ function keyItem(k, i, d) {
   return el("li", { class: "key" + (k.off ? " off" : ""), "data-k": k.id, "data-id": k.id, tabindex: -1 },
     el("div", { class: "acct-head" },
       el("strong", {}, el("span", { class: "muted", text: `${i + 1}. ` }), nameOf(k)), el("code", { text: k.masked }),
-      k.paying ? el("span", { class: "marker", "data-k": "state" }, icon("check"), el("strong", { text: "Paying now" }))
+      k.paying ? el("span", { class: "marker", "data-k": "state" }, icon("check"), el("strong", { text: "First for direct API calls" }))
         : el("span", { class: "marker", "data-k": "state" }, why && !k.off ? icon("crit") : null, why || (k.pays_for ? `Pays for ${k.pays_for}` : "Waiting its turn"))),
     el("div", { class: "key-line" },
       el("label", { class: "check" }, el("input", { type: "checkbox", "data-act": "on", "aria-label": `Use ${nameOf(k)}` }), "On"),
       el("label", { class: "check" }, "Budget", el("select", { "data-act": "budget", "aria-label": `Budget for ${nameOf(k)}` }, ...budgetOptions(d, k.budget))),
       el("span", { class: "used" }, `${usd(k.month_cost_usd)} this month`, el("span", { class: "muted", text: ` · ${usd(k.total_cost_usd)} all time · ${k.last_used ? "last used " + when(k.last_used) : "never used"}` }))),
     el("div", { class: "row-actions" },
-      i ? button("first", "Use first") : null, button("rename", "Rename"), button("replace", "Replace key"),
+      i ? button("first", "Move to top") : null, button("rename", "Rename"), button("replace", "Replace key"),
       button("test", "Test"), button("usage", "See usage"), button("delete", "Delete", "danger")),
     test ? el("p", { class: "note " + (test.ok === undefined ? "muted" : test.ok ? "ok-text" : "err-text"), "data-k": "test", role: "status", text: testText(test) }) : null);
 }
@@ -1932,7 +1995,7 @@ async function keyIsFine(provider, secret) {
   return t.ok || confirm(`This key doesn't work: ${testError(t)}. Save it anyway?`);
 }
 
-function say(id, text, cls) {
+function say(id, text, cls = "") {
   const n = document.getElementById(id);
   n.className = "result " + cls;
   n.textContent = text;

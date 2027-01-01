@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -34,11 +33,11 @@ type clock struct{ t time.Time }
 
 func (c *clock) add(d time.Duration) time.Time { c.t = c.t.Add(d); return c.t }
 
-func tracker(t *testing.T, rt keystore.Routing) (*Tracker, *clock) {
+func tracker(t *testing.T) (*Tracker, *clock) {
 	t.Helper()
 	c := &clock{t0}
 	tr := NewTracker(func() []keystore.Subscription { return []keystore.Subscription{alt, main, cdx} },
-		func() keystore.Routing { return rt }, http.DefaultClient, "")
+		http.DefaultClient, "")
 	tr.now = func() time.Time { return c.t }
 	return tr, c
 }
@@ -112,7 +111,7 @@ func TestClaudeRefusals(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			tr, ck := tracker(t, keystore.Routing{})
+			tr, ck := tracker(t)
 			r := ClaudeReading(c.h, c.model, t0, t0)
 			tr.Apply("alt", r)
 			ck.add(time.Second)
@@ -123,8 +122,8 @@ func TestClaudeRefusals(t *testing.T) {
 				t.Errorf("billed = %v, want %v", r.Billed, c.billed)
 			}
 			if !c.until.IsZero() {
-				if o := tr.Offer(alt, c.model); o.Spent == nil || !o.Spent.Until.Equal(c.until) {
-					t.Errorf("until = %+v, want %v", o.Spent, c.until)
+				if o := tr.Spent(alt.ID, c.model); o == nil || !o.Until.Equal(c.until) {
+					t.Errorf("until = %+v, want %v", o, c.until)
 				}
 			}
 		})
@@ -133,7 +132,7 @@ func TestClaudeRefusals(t *testing.T) {
 
 func TestReadingOrder(t *testing.T) {
 	reset := t0.Add(48 * time.Hour)
-	tr, ck := tracker(t, keystore.Routing{})
+	tr, ck := tracker(t)
 
 	// A slow, older refusal must not undo a newer success.
 	tr.Apply("alt", ClaudeReading(uni("status", "allowed", "7d-status", "allowed", "7d-utilization", "0.1", "7d-reset", unix(reset)), opus, t0.Add(10*time.Second), t0))
@@ -187,7 +186,7 @@ func TestReadingOrder(t *testing.T) {
 
 func TestCodexReadings(t *testing.T) {
 	reset := t0.Add(72 * time.Hour)
-	tr, _ := tracker(t, keystore.Routing{})
+	tr, _ := tracker(t)
 	h := hdr("x-codex-plan-type", "pro",
 		"x-codex-primary-used-percent", "24", "x-codex-primary-window-minutes", "10080", "x-codex-primary-reset-at", unix(reset), // weekly in the first slot
 		"x-codex-secondary-used-percent", "0", "x-codex-secondary-window-minutes", "0",
@@ -240,7 +239,7 @@ func TestParseUsage(t *testing.T) {
 	}
 	// Older reply shape, and a kind of limit nobody has seen yet.
 	r, _ = ParseClaudeUsage([]byte(`{"five_hour":{"utilization":100},"seven_day_opus":{"utilization":12},"limits":[{"kind":"lunar_cycle","percent":100}]}`), t0)
-	tr, _ := tracker(t, keystore.Routing{})
+	tr, _ := tracker(t)
 	r.Windows = append(r.Windows[:0:0], r.Windows[0])
 	tr.Apply("alt", r)
 	if tr.isSpent("alt", opus) || r.Windows[0].Label != "Lunar cycle" {
@@ -258,7 +257,7 @@ func TestParseUsage(t *testing.T) {
 	if !tr.isSpent("codex", "gpt-6.2-astra") || tr.isSpent("codex", "gpt-6.3-codex") {
 		t.Errorf("Astra's own limit: %+v", r.Windows)
 	}
-	if o := tr.Offer(cdx, astra); o.Spent == nil || o.Spent.Window != "Astra limit" || !o.Spent.Until.Equal(at) || o.Other != nil {
+	if o := tr.Spent(cdx.ID, astra); o == nil || o.Window != "Astra limit" || !o.Until.Equal(at) {
 		t.Errorf("offer: %+v", o)
 	}
 	if _, err := ParseCodexUsage([]byte("<html>"), t0); err == nil {
@@ -266,70 +265,8 @@ func TestParseUsage(t *testing.T) {
 	}
 }
 
-func TestDecide(t *testing.T) {
-	reset := t0.Add(30 * time.Hour)
-	on := Paid{Enabled: true, CanPay: true}
-	plan, key, credits := StepPlan, StepKey, StepCredits
-	cases := []struct {
-		name     string
-		rt       keystore.Routing
-		used     float64 // current plan, weekly
-		paid     Paid
-		other    float64 // the other plan, weekly
-		noKey    bool
-		want     []Step
-		refusals string // part of the refusal, "" = none
-	}{
-		{name: "plan has room", used: 40, other: 10, want: []Step{plan, key}},
-		{name: "plan has room, credits on", used: 40, paid: on, other: 10, want: []Step{plan, key}},
-		{name: "plan has room, no key", used: 40, other: 10, noKey: true, want: []Step{plan}},
-		{name: "nearly full would bill, so API budgets first", used: 99, paid: on, other: 100, want: []Step{key, plan}},
-		{name: "nearly full can't bill", used: 99, other: 100, want: []Step{plan, key}},
-		{name: "used up: API budgets, then usage credits", used: 100, paid: on, other: 100, want: []Step{key, credits}},
-		{name: "used up, no key: usage credits", used: 100, paid: on, other: 100, noKey: true, want: []Step{credits}},
-		{name: "used up, other plan free: never usage credits", used: 100, paid: on, other: 10, want: []Step{key}, refusals: "Claude still has included usage"},
-		{name: "used up, no key, other plan free: stop", used: 100, paid: on, other: 10, noKey: true, refusals: "Claude still has included usage"},
-		{name: "usage credits off in cap", rt: keystore.Routing{NoUsageCredits: true}, used: 100, paid: on, other: 100, want: []Step{key}, refusals: "turned off in the dashboard"},
-		{name: "API budgets off", rt: keystore.Routing{NoAPICredits: true}, used: 100, paid: on, other: 100, want: []Step{credits}},
-		{name: "nothing left anywhere: ask the provider", used: 100, other: 100, noKey: true, want: []Step{plan}},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			tr, _ := tracker(t, c.rt)
-			tr.full("alt", t0, c.paid, week(c.used, reset))
-			tr.full("claude", t0, Paid{}, week(c.other, reset))
-			d := tr.Decide(alt, opus, !c.noKey, "this month's API budget is used up")
-			if !reflect.DeepEqual(d.Steps, c.want) {
-				t.Errorf("steps %v, want %v", d.Steps, c.want)
-			}
-			if (d.Refusal == "") != (c.refusals == "") || !strings.Contains(d.Refusal, c.refusals) {
-				t.Errorf("refusal %q, want %q", d.Refusal, c.refusals)
-			}
-		})
-	}
-
-	// Nothing known yet: just use the plan. An account that was never read is no offer.
-	tr, _ := tracker(t, keystore.Routing{})
-	if d := tr.Decide(alt, opus, false, ""); !reflect.DeepEqual(d.Steps, []Step{plan}) {
-		t.Errorf("unknown account: %+v", d)
-	}
-	tr.full("alt", t0, on, week(100, reset))
-	if d := tr.Decide(alt, opus, false, ""); !reflect.DeepEqual(d.Steps, []Step{credits}) {
-		t.Errorf("offered an account nothing is known about: %+v", d)
-	}
-	// Per model: Fable is out on both, Opus is fine.
-	tr.full("alt", t0.Add(time.Second), on, week(60, reset), modelWeek("fable", 100, reset))
-	tr.full("claude", t0, Paid{}, week(10, reset), modelWeek("fable", 100, reset))
-	if d := tr.Decide(alt, fable, true, ""); !reflect.DeepEqual(d.Steps, []Step{key, credits}) {
-		t.Errorf("fable: %+v", d)
-	}
-	if d := tr.Decide(alt, opus, true, ""); !reflect.DeepEqual(d.Steps, []Step{plan, key}) {
-		t.Errorf("opus: %+v", d)
-	}
-}
-
 func TestKeyBlocks(t *testing.T) {
-	tr, ck := tracker(t, keystore.Routing{})
+	tr, ck := tracker(t)
 	for _, want := range []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, time.Hour, time.Hour} {
 		tr.BlockKey("anthropic", "rejected", 0)
 		tr.BlockKey("anthropic", "rejected", 0) // a second request that was already on its way
@@ -353,7 +290,7 @@ func TestKeyBlocks(t *testing.T) {
 }
 
 func TestRefuseAndServed(t *testing.T) {
-	tr, ck := tracker(t, keystore.Routing{})
+	tr, ck := tracker(t)
 	tr.Refuse("codex", astra, "Usage limit", t0.Add(time.Hour), t0)
 	if !tr.isSpent("codex", astra) || tr.isSpent("codex", "gpt-6.3-codex") {
 		t.Fatal("a refusal that names no limit must block only its model")
@@ -374,15 +311,19 @@ func TestRefuseAndServed(t *testing.T) {
 }
 
 func TestRecordAndView(t *testing.T) {
-	tr, ck := tracker(t, keystore.Routing{})
-	tr.Record(alt, opus, "plan", "Alt", "", "run1", "sess1")
+	tr, ck := tracker(t)
+	tr.Record(alt, opus, "plan", "Alt", "", "run1", "sess1", false)
 	if len(tr.View().Events) != 0 {
 		t.Fatal("starting on the plan is not a change")
 	}
+	tr.Record(alt, opus, "api", "Team", "", "other", "sess2", false)
+	if len(tr.View().Events) != 0 {
+		t.Fatal("a parallel API-first session isn't a switch")
+	}
 	tr.full("alt", t0, Paid{}, week(100, t0.Add(time.Hour)))
 	ck.add(time.Second)
-	tr.Record(alt, opus, "api", "Team", "", "run1", "")
-	tr.Record(alt, opus, "api", "Team", "", "run1", "")
+	tr.Record(alt, opus, "api", "Team", "", "run1", "", false)
+	tr.Record(alt, opus, "api", "Team", "", "run1", "", false)
 	v := tr.View()
 	if len(v.Events) != 1 || v.Events[0].From != "Alt" || v.Events[0].To != "Team" || v.Events[0].Reason != "My Claude Alt's weekly limit is used up" {
 		t.Fatalf("events: %+v", v.Events)
@@ -397,7 +338,7 @@ func TestRecordAndView(t *testing.T) {
 	}
 	for i := range 700 {
 		ck.add(time.Second)
-		tr.Record(alt, opus, "plan", "Alt", "", fmt.Sprint("r", i), "s")
+		tr.Record(alt, opus, "plan", "Alt", "", fmt.Sprint("r", i), "s", false)
 	}
 	if _, ok := tr.Run("r699"); !ok || len(tr.runs) > 300 {
 		t.Errorf("%d runs kept", len(tr.runs))
@@ -407,7 +348,7 @@ func TestRecordAndView(t *testing.T) {
 func TestStateSurvivesRestart(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "plans.json")
 	mk := func() *Tracker {
-		return NewTracker(func() []keystore.Subscription { return []keystore.Subscription{alt, main} }, func() keystore.Routing { return keystore.Routing{} }, nil, file)
+		return NewTracker(func() []keystore.Subscription { return []keystore.Subscription{alt, main} }, nil, file)
 	}
 	a := mk()
 	now := time.Now()
@@ -451,7 +392,7 @@ func TestPolling(t *testing.T) {
 	dir := t.TempDir()
 	sub := keystore.Subscription{ID: "alt", Tool: keystore.ToolClaude, Name: "Alt", Dir: dir}
 	ck := &clock{time.Now()}
-	tr := NewTracker(func() []keystore.Subscription { return []keystore.Subscription{sub} }, func() keystore.Routing { return keystore.Routing{} }, ts.Client(), "")
+	tr := NewTracker(func() []keystore.Subscription { return []keystore.Subscription{sub} }, ts.Client(), "")
 	tr.Ends, tr.now = Endpoints{Claude: ts.URL}, func() time.Time { return ck.t }
 	want := func(n int32, what string) {
 		t.Helper()
@@ -463,7 +404,7 @@ func TestPolling(t *testing.T) {
 	acct := func() Account { return tr.View().Accounts["alt"] }
 
 	want(0, "not signed in")
-	if a := acct(); a.Problem != "signin" || !strings.Contains(a.Note, "claude-auto --account alt") {
+	if a := acct(); a.Problem != "signin" || !strings.Contains(a.Note, "apx claude --account alt") {
 		t.Fatalf("%+v", a)
 	}
 	writeLogin(t, dir, ck.t.Add(-time.Hour), ck.t.Add(24*time.Hour*30))
@@ -543,7 +484,7 @@ func TestModelNotInPlan(t *testing.T) {
 		},
 	}
 	for name, f := range learn {
-		tr, ck := tracker(t, keystore.Routing{})
+		tr, ck := tracker(t)
 		f(tr)
 		ck.add(5 * time.Minute)
 		tr.full("alt", ck.t, Paid{}, week(10, reset))
@@ -560,7 +501,7 @@ func TestModelNotInPlan(t *testing.T) {
 			t.Errorf("%s: the page lists the model with room, and wasn't believed", name)
 		}
 	}
-	tr, _ := tracker(t, keystore.Routing{})
+	tr, _ := tracker(t)
 	tr.acct("alt").Plan = "Pro"
 	learn["refused"](tr)
 	tr.acct("alt").setPlan("Max 20x")
@@ -569,33 +510,9 @@ func TestModelNotInPlan(t *testing.T) {
 	}
 }
 
-func TestDecideFast(t *testing.T) {
-	on := Paid{Enabled: true, CanPay: true}
-	for _, c := range []struct {
-		name string
-		rt   keystore.Routing
-		paid Paid
-		key  bool
-		want []Step
-	}{
-		{"API budgets, then usage credits", keystore.Routing{}, on, true, []Step{StepKey, StepCredits}},
-		{"no usage credits", keystore.Routing{}, Paid{}, true, []Step{StepKey}},
-		{"usage credits turned off here", keystore.Routing{NoUsageCredits: true}, on, true, []Step{StepKey}},
-		{"nothing: the provider explains", keystore.Routing{}, Paid{}, false, []Step{StepPlan}},
-		{"nothing allowed: we explain", keystore.Routing{NoUsageCredits: true}, on, false, nil},
-	} {
-		tr, _ := tracker(t, c.rt)
-		tr.full("alt", t0, c.paid, week(10, t0.Add(time.Hour)))
-		d := tr.DecideFast(alt, c.key, "no API key is set up")
-		if !reflect.DeepEqual(d.Steps, c.want) || (d.Refusal != "") != (c.want == nil) {
-			t.Errorf("%s: %+v", c.name, d)
-		}
-	}
-}
-
 func TestWrongClock(t *testing.T) {
 	reset := t0.Add(30 * time.Hour)
-	tr, ck := tracker(t, keystore.Routing{})
+	tr, ck := tracker(t)
 	ck.add(6 * time.Hour) // the clock is ahead, then gets corrected
 	tr.full("alt", ck.t, Paid{}, week(100, reset))
 	tr.BlockKey("k", "rejected", 0)
@@ -620,7 +537,7 @@ func TestVersionOnlyModelNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr, _ := tracker(t, keystore.Routing{})
+	tr, _ := tracker(t)
 	tr.Apply("codex", r)
 	if !tr.isSpent("codex", "gpt-6") || tr.isSpent("codex", "gpt-6-astra") {
 		t.Error("gpt-6 being out says nothing about gpt-6-astra")
@@ -635,7 +552,7 @@ func TestWhoseLogin(t *testing.T) {
 	write(a, "tok-a")
 	write(b, "tok-b")
 	one, two := keystore.Subscription{ID: "one", Tool: "claude", Dir: a}, keystore.Subscription{ID: "two", Tool: "claude", Dir: b}
-	tr := NewTracker(func() []keystore.Subscription { return []keystore.Subscription{one, two} }, func() keystore.Routing { return keystore.Routing{} }, http.DefaultClient, "")
+	tr := NewTracker(func() []keystore.Subscription { return []keystore.Subscription{one, two} }, http.DefaultClient, "")
 	for tok, want := range map[string]string{"tok-a": "one", "tok-b": "two", "just-renewed": "one"} {
 		if got := tr.Whose(one, tok).ID; got != want {
 			t.Errorf("%s belongs to %s, want %s", tok, got, want)
