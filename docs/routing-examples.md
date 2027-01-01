@@ -17,7 +17,7 @@ function in a copy of `apx routing show`.
 ## Use monthly credit before included usage
 
 For eligible Claude print and SDK requests, spend the grant first. Swap the return line for
-`return ctx.api_credits + ctx.api_budgets + ctx.included` to prefer **all** API funding on either
+`return ctx.api_credits + ctx.api_budgets + ctx.included_subscription_usage` to prefer **all** API funding on either
 provider. Interactive Claude and Codex have an empty `ctx.api_credits` list.
 
 ```python
@@ -25,7 +25,7 @@ def start(ctx):
     return ctx.subscription_last_here or (ctx.subscriptions[0] if ctx.subscriptions else None)
 
 def live(ctx):
-    return ctx.api_credits + ctx.included + ctx.api_budgets
+    return ctx.api_credits + ctx.included_subscription_usage + ctx.api_budgets
 
 def offer_on_exit(ctx):
     return None
@@ -56,8 +56,8 @@ def start(ctx):
 def live(ctx):
     project = PROJECTS.get(ctx.project)
     if not project:
-        return ctx.included
-    return ctx.included + [b for b in ctx.api_budgets if b.id == project["budget"]]
+        return ctx.included_subscription_usage
+    return ctx.included_subscription_usage + [b for b in ctx.api_budgets if b.id == project["budget"]]
 
 def offer_on_exit(ctx):
     return None
@@ -70,7 +70,10 @@ Keep included usage as a fallback if the budget runs out. With no reading, try t
 
 ```python
 def start(ctx):
-    available = [s for s in ctx.subscriptions if s.eligible("included")]
+    available = [
+        s for s in ctx.subscriptions
+        if s.eligible("included_subscription_usage")
+    ]
     if available:
         return max(available, key = lambda s: s.remaining)
     return ctx.subscriptions[0] if ctx.subscriptions else None
@@ -78,8 +81,8 @@ def start(ctx):
 def live(ctx):
     company = [b for b in ctx.api_budgets if b.id == "company"]
     if ctx.project == "Client App" and (ctx.subscription.used or 0) >= 95:
-        return company + ctx.included
-    return ctx.included + company
+        return company + ctx.included_subscription_usage
+    return ctx.included_subscription_usage + company
 
 def offer_on_exit(ctx):
     return None
@@ -102,7 +105,7 @@ def live(ctx):
     budgets = ctx.api_budgets
     if ctx.project in ("Side project", ""):
         budgets = [b for b in budgets if b.id != SHARED or (b.usd_left or 0) >= RESERVE_USD]
-    return ctx.included + ctx.api_credits + budgets
+    return ctx.included_subscription_usage + ctx.api_credits + budgets
 
 def offer_on_exit(ctx):
     return None
@@ -119,7 +122,10 @@ def by_load(s):
     return (s.active_sessions, -s.remaining)
 
 def start(ctx):
-    available = [s for s in ctx.subscriptions if s.eligible("included")]
+    available = [
+        s for s in ctx.subscriptions
+        if s.eligible("included_subscription_usage")
+    ]
     if available:
         return min(available, key = by_load)
     return ctx.subscriptions[0] if ctx.subscriptions else None
@@ -128,8 +134,8 @@ def live(ctx):
     hours = ctx.subscription.runway_hours
     api = ctx.api_credits + ctx.api_budgets
     if hours != None and hours < 0.5:
-        return api + ctx.included
-    return ctx.included + api
+        return api + ctx.included_subscription_usage
+    return ctx.included_subscription_usage + api
 
 def offer_on_exit(ctx):
     if ctx.subscription.exhausted and ctx.alternative_subscriptions:
@@ -141,11 +147,14 @@ def offer_on_exit(ctx):
 
 Skip ordinary budgets. Allow paid extras only for Claude when no other subscription has
 confirmed headroom. The offer prompts on interactive exit. No live request switches logins.
-To opt out of paid extras entirely, return only `ctx.included` from `live`.
+To opt out of paid extras entirely, return only `ctx.included_subscription_usage` from `live`.
 
 ```python
 def start(ctx):
-    available = [s for s in ctx.subscriptions if s.eligible("included")]
+    available = [
+        s for s in ctx.subscriptions
+        if s.eligible("included_subscription_usage")
+    ]
     choices = available or ctx.subscriptions
     if ctx.subscription_last_here in choices:
         return ctx.subscription_last_here
@@ -153,8 +162,8 @@ def start(ctx):
 
 def live(ctx):
     if ctx.provider == "anthropic" and not ctx.exit_subscription:
-        return ctx.included + ctx.usage_credits
-    return ctx.included
+        return ctx.included_subscription_usage + ctx.usage_credits
+    return ctx.included_subscription_usage
 
 def offer_on_exit(ctx):
     if ctx.subscription.exhausted and ctx.alternative_subscriptions:

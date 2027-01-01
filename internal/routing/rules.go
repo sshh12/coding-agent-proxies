@@ -7,10 +7,10 @@ import (
 )
 
 const (
-	Included = "included"
-	Credit   = "api_credit"
-	Budget   = "api_budget"
-	Extra    = "usage_credits"
+	IncludedSubscriptionUsage = "included_subscription_usage"
+	Credit                    = "api_credit"
+	Budget                    = "api_budget"
+	Extra                     = "usage_credits"
 )
 
 // IDs are stable configuration identifiers, never tokens or login paths.
@@ -127,7 +127,7 @@ func (ev *evaluation) subscription(s Subscription) *record {
 			return nil, err
 		}
 		switch source {
-		case Included, Credit, Budget, Extra:
+		case IncludedSubscriptionUsage, Credit, Budget, Extra:
 			return starlark.Bool(s.Eligible[source]), nil
 		default:
 			return nil, fmt.Errorf("unknown funding source %q", source)
@@ -222,7 +222,7 @@ func (ev *evaluation) Live(active Subscription, offer *Subscription, choices []P
 		}
 		index[v] = i
 		switch c.Source {
-		case Included:
+		case IncludedSubscriptionUsage:
 			included = append(included, v)
 		case Credit:
 			credits = append(credits, v)
@@ -232,7 +232,7 @@ func (ev *evaluation) Live(active Subscription, offer *Subscription, choices []P
 			extra = append(extra, v)
 		}
 	}
-	fields["included"] = starlark.NewList(included)
+	fields[IncludedSubscriptionUsage] = starlark.NewList(included)
 	fields["api_credits"] = starlark.NewList(credits)
 	fields["api_budgets"] = starlark.NewList(budgets)
 	fields["usage_credits"] = starlark.NewList(extra)

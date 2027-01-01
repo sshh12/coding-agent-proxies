@@ -108,8 +108,8 @@ func (p *Proxy) Select(ctx context.Context, d *keystore.Data, q Session, failed 
 			ID: sub.ID, Name: sub.Name, Remaining: u.Remaining, Exhausted: u.Spent != nil,
 			Unknown: u.Remaining == nil, NearLimit: u.NearLimit,
 			Eligible: map[string]bool{
-				routing.Included: !q.Fast && u.Spent == nil && u.Remaining != nil,
-				routing.Credit:   funding.ready[routing.Credit], routing.Budget: funding.ready[routing.Budget],
+				routing.IncludedSubscriptionUsage: !q.Fast && u.Spent == nil && u.Remaining != nil,
+				routing.Credit:                    funding.ready[routing.Credit], routing.Budget: funding.ready[routing.Budget],
 				routing.Extra: (u.Spent != nil || q.Fast) && a.Paid.Enabled && a.Paid.CanPay,
 			},
 		})
@@ -130,7 +130,7 @@ func (p *Proxy) Select(ctx context.Context, d *keystore.Data, q Session, failed 
 	for _, s := range subscriptions {
 		if s.ID == id {
 			own = s
-		} else if !q.freeReview() && s.Eligible[routing.Included] {
+		} else if !q.freeReview() && s.Eligible[routing.IncludedSubscriptionUsage] {
 			others = append(others, s)
 		}
 	}
@@ -143,7 +143,7 @@ func (p *Proxy) Select(ctx context.Context, d *keystore.Data, q Session, failed 
 		paid := view.Accounts[id].Paid
 		own.Exhausted, own.Unknown, own.NearLimit = true, false, paid.CanPay
 		own.Remaining = number(0)
-		own.Eligible[routing.Included], own.Eligible[routing.Extra] = false, paid.Enabled && paid.CanPay
+		own.Eligible[routing.IncludedSubscriptionUsage], own.Eligible[routing.Extra] = false, paid.Enabled && paid.CanPay
 		out.Spent = "Simulating the end of included usage on " + sub.Name
 	} else if sp := spent[id]; sp != nil {
 		out.Spent = fmt.Sprintf("%s's %s is used up until %s", sub.Name, sp.Window, plan.When(sp.Until, now))
@@ -152,7 +152,7 @@ func (p *Proxy) Select(ctx context.Context, d *keystore.Data, q Session, failed 
 		own.Eligible[routing.Extra] = false
 	}
 	if q.LoginFailed {
-		own.Eligible[routing.Included] = false
+		own.Eligible[routing.IncludedSubscriptionUsage] = false
 	}
 	var offer *routing.Subscription
 	// Only check a second credential on disk if the script actually offers it.
@@ -180,7 +180,7 @@ func (p *Proxy) Select(ctx context.Context, d *keystore.Data, q Session, failed 
 	var choices []routing.Payment
 	if !q.LoginFailed && !own.Exhausted && !q.Fast {
 		// Unknown readings can still be tried on the session's own login.
-		choices = append(choices, routing.Payment{Source: routing.Included})
+		choices = append(choices, routing.Payment{Source: routing.IncludedSubscriptionUsage})
 	} else if own.Eligible[routing.Extra] {
 		choices = append(choices, routing.Payment{Source: routing.Extra})
 	}
@@ -202,7 +202,7 @@ func (p *Proxy) Select(ctx context.Context, d *keystore.Data, q Session, failed 
 	for _, i := range order {
 		c := choices[i]
 		switch c.Source {
-		case routing.Included:
+		case routing.IncludedSubscriptionUsage:
 			out.Payments = append(out.Payments, Payment{Step: stepSubscription, Label: "included usage"})
 		case routing.Extra:
 			out.Payments = append(out.Payments, Payment{Step: stepCredits, Label: "paid usage credits"})

@@ -138,14 +138,14 @@ different login histories. Use stable subscription and budget IDs from `apx acco
 | `s.remaining`, `s.used` | Percent left and used on the tightest applicable limit, from 0 to 100, or `None` without a reading. |
 | `s.unknown`, `s.exhausted` | Missing readings and a confirmed blocking limit, respectively. |
 | `s.near_limit` | Paid extras can pay and usage has reached 98% of a five-hour limit or 99% of a longer limit. |
-| `s.eligible(source)` | Provider and request eligibility for `"included"`, `"api_credit"`, `"api_budget"` or `"usage_credits"`. API checks consider available keys for the tool. Included eligibility requires a reading. |
+| `s.eligible(source)` | Provider and request eligibility for `"included_subscription_usage"`, `"api_credit"`, `"api_budget"` or `"usage_credits"`. API checks consider available keys for the tool. The included subscription allowance requires a confirmed reading for this check. |
 | `s.runway_hours`, `s.active_sessions` | Estimated hours left and recent session count for the applicable weekly limits. |
 
 In `live`, concatenate or filter these lists. Each entry has a `source` matching the strings above.
 
 | Payment list | What it contains |
 | --- | --- |
-| `ctx.included` | The current subscription when it can be tried. A login without readings can still be tried. |
+| `ctx.included_subscription_usage` | Usage covered by the current subscription at no additional charge. The proxy can try this login even without a reading. |
 | `ctx.api_credits` | Eligible monthly credit keys for Claude print and SDK calls. |
 | `ctx.api_budgets` | Ordinary API keys with room in their budgets, in configured key order. |
 | `ctx.usage_credits` | Paid extras on the same subscription when enabled and usable after a limit or for fast mode. |

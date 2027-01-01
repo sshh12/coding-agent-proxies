@@ -1,5 +1,8 @@
 def start(ctx):
-    available = [s for s in ctx.subscriptions if s.eligible("included")]
+    available = [
+        s for s in ctx.subscriptions
+        if s.eligible("included_subscription_usage")
+    ]
     safe = [s for s in available if not s.near_limit]
     unknown = [s for s in ctx.subscriptions if s.unknown]
     paid = [s for s in ctx.subscriptions if s.eligible("usage_credits")]
@@ -15,9 +18,9 @@ def start(ctx):
 def live(ctx):
     api = ctx.api_credits + ctx.api_budgets
     if ctx.subscription.near_limit:
-        order = api + ctx.included
+        order = api + ctx.included_subscription_usage
     else:
-        order = ctx.included + api
+        order = ctx.included_subscription_usage + api
 
     if not ctx.exit_subscription:
         order += ctx.usage_credits

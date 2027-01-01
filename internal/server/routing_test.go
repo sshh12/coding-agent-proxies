@@ -58,7 +58,7 @@ def live(ctx):
         preferred = [b for b in ctx.api_budgets if b.id == "client" and b.key_id == "chosen"]
     if ctx.project == "unrelated":
         fallback = [b for b in ctx.api_budgets if b.id == "main"]
-    return preferred + ctx.included + fallback
+    return preferred + ctx.included_subscription_usage + fallback
 
 def offer_on_exit(ctx):
     if ctx.subscription.remaining <= 5 and ctx.project == "client #1 and co":
@@ -343,8 +343,8 @@ func TestStartAvoidsPaidBoundary(t *testing.T) {
 
 func TestThrottleReevaluatesEligibility(t *testing.T) {
 	for _, c := range []struct{ live, want string }{
-		{`ctx.included if ctx.subscription.eligible("included") else ctx.api_budgets`, "plan,key"},
-		{`ctx.api_budgets if ctx.subscription.eligible("api_budget") else ctx.included`, "key,plan"},
+		{`ctx.included_subscription_usage if ctx.subscription.eligible("included_subscription_usage") else ctx.api_budgets`, "plan,key"},
+		{`ctx.api_budgets if ctx.subscription.eligible("api_budget") else ctx.included_subscription_usage`, "key,plan"},
 	} {
 		e := setupAuto(t)
 		e.srv.plans.Apply("alt", full(false, 20))
@@ -446,7 +446,7 @@ func TestAPIThenSubscription(t *testing.T) {
 		d.Budgets = append(d.Budgets, keystore.Budget{ID: "grant", Name: "Grant", MonthlyUSD: &amount, Credit: &keystore.Credit{Expires: time.Now().Add(24 * time.Hour)}})
 		d.Keys = append(d.Keys, keystore.Key{ID: "grant", Provider: keystore.Anthropic, Budget: "grant", Secret: "sk-ant-api03-grant"})
 		d.Rules = `def start(ctx): return max(ctx.subscriptions, key = lambda s: s.remaining)
-def live(ctx): return ctx.api_credits + ctx.api_budgets + ctx.included + ctx.usage_credits
+def live(ctx): return ctx.api_credits + ctx.api_budgets + ctx.included_subscription_usage + ctx.usage_credits
 def offer_on_exit(ctx):
     if ctx.subscription.exhausted and ctx.alternative_subscriptions:
         return max(ctx.alternative_subscriptions, key = lambda s: s.remaining)
@@ -465,7 +465,7 @@ def offer_on_exit(ctx):
 		}
 	}
 	// A monthly grant can also outrank the subscription while ordinary API usage stays last.
-	draft := strings.Replace(e.srv.keys.Data().Rules, "ctx.api_budgets + ctx.included", "ctx.included + ctx.api_budgets", 1)
+	draft := strings.Replace(e.srv.keys.Data().Rules, "ctx.api_budgets + ctx.included_subscription_usage", "ctx.included_subscription_usage + ctx.api_budgets", 1)
 	if got := e.preview(t, "sub=alt&mode=print", draft); strings.Join(got.Payments, ",") != "Grant API credit,included usage,Team API budget" {
 		t.Fatal(got)
 	}
@@ -498,7 +498,7 @@ func TestRoutingEditsAndLivePolicy(t *testing.T) {
     return [s for s in ctx.subscriptions if s.id == "claude" or ctx.tool == "codex"][0]
 def live(ctx):
     if ctx.tool == "codex":
-        return ctx.included
+        return ctx.included_subscription_usage
     return ctx.api_budgets if ctx.model == "claude-opus-5-5" else []
 def offer_on_exit(ctx):
     if ctx.subscription.remaining != None and ctx.subscription.remaining < 75 and ctx.alternative_subscriptions:
@@ -567,8 +567,8 @@ func TestRoutingRunway(t *testing.T) {
     return max(ctx.subscriptions, key = lambda s: s.remaining)
 def live(ctx):
     if ctx.subscription.runway_hours < 4:
-        return ctx.api_budgets + ctx.included
-    return ctx.included
+        return ctx.api_budgets + ctx.included_subscription_usage
+    return ctx.included_subscription_usage
 def offer_on_exit(ctx):
     if ctx.subscription.runway_hours < 4 and ctx.alternative_subscriptions:
         return ctx.alternative_subscriptions[0]
@@ -633,12 +633,12 @@ def offer_on_exit(ctx): return None
 		t.Fatal("preview changed live state or sent a request", st)
 	}
 	for _, value := range []string{`{"main":2001}`, `{"main":-1}`, `{"main":null}`, `{"missing":1}`, `{"other":50}`} {
-		body := `{"rules":"def start(ctx): return None\ndef live(ctx): return ctx.included\ndef offer_on_exit(ctx): return None","budget_left":` + value + "}"
+		body := `{"rules":"def start(ctx): return None\ndef live(ctx): return ctx.included_subscription_usage\ndef offer_on_exit(ctx): return None","budget_left":` + value + "}"
 		if st := e.admin(t, "POST", path, body, nil); st != 400 {
 			t.Fatal("invalid simulated balance accepted", value, st)
 		}
 	}
-	if st := e.admin(t, "POST", "/api/routing", `{"rules":"def start(ctx): return None\ndef live(ctx): return ctx.included\ndef offer_on_exit(ctx): return None","budget_left":{"main":99}}`, nil); st != 400 {
+	if st := e.admin(t, "POST", "/api/routing", `{"rules":"def start(ctx): return None\ndef live(ctx): return ctx.included_subscription_usage\ndef offer_on_exit(ctx): return None","budget_left":{"main":99}}`, nil); st != 400 {
 		t.Fatal("save accepted preview settings")
 	}
 }
@@ -747,7 +747,7 @@ func BenchmarkLiveDecision(b *testing.B) {
 		payments int
 		offer    bool
 	}{
-		{"included", 25, 2, false},
+		{"included_subscription_usage", 25, 2, false},
 		{"exhausted", 100, 1, true},
 	} {
 		b.Run(tc.name, func(b *testing.B) {

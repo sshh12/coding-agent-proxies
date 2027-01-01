@@ -80,6 +80,11 @@ Export the old rules with `apx routing show` before upgrading. Port your prefere
 and pass `-RoutingPolicy .\routes.star` to the installer. To explicitly choose the starter policy,
 pass `-RoutingPolicy .\internal\routing\default.star`. The installer checks the file before stopping the proxy.
 
+**Updating an earlier Starlark policy** that uses the short name `included` requires a rename.
+Export it with `apx routing show | Set-Content -Encoding utf8 routes.star`. Change the payment
+field to `ctx.included_subscription_usage` and use `"included_subscription_usage"` in eligibility
+checks and payment source comparisons. Pass `-RoutingPolicy .\routes.star` to the installer.
+
 The commands and dashboard are untested on macOS and Linux. The installer and widget require Windows.
 
 ## What pays for a request
@@ -111,6 +116,10 @@ Saving changes the next request, including in open sessions.
   so `ctx.exit_subscription` can guide payment choices. The starter policy offers a switch only
   after exhaustion. You can change that condition.
 
+Use `s.eligible("included_subscription_usage")` to check for confirmed allowance on a subscription.
+In `live`, `ctx.included_subscription_usage` lets the current login try its included allowance even
+if readings are missing. Paid extras are separate under `ctx.usage_credits`.
+
 For example, to prefer a project budget at 95% usage, add these lines just inside `live(ctx)`
 in the starter policy. Use the project name from **Usage** and a budget ID from `apx limit`.
 
@@ -118,7 +127,7 @@ in the starter policy. Use the project name from **Usage** and a budget ID from 
     if ctx.project == "Client App" and (ctx.subscription.used or 0) >= 95:
         company = [b for b in ctx.api_budgets if b.id == "company"]
         if company:
-            return company + ctx.included
+            return company + ctx.included_subscription_usage
 ```
 
 To refer to a budget by display name, define `COMPANY = budget_id("Company")` at the top of

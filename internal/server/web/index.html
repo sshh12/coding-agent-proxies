@@ -92,9 +92,9 @@
           <details>
             <summary>Fields and examples</summary>
             <p>Use <code>ctx.project</code> for the name shown in Usage. You can also check <code>ctx.tool</code>, <code>ctx.provider</code>, <code>ctx.mode</code>, <code>ctx.model</code> and <code>ctx.fast</code>.</p>
-            <p><code>s.eligible("included")</code> checks a subscription for this request. Check <code>s.remaining</code> as a percentage or <code>s.runway_hours</code> for time left. Missing measurements are <code>None</code>. <code>s.active_sessions</code> counts sessions in the last 30 minutes.</p>
-            <p>Combine <code>ctx.included</code>, <code>ctx.api_credits</code>, <code>ctx.api_budgets</code> and <code>ctx.usage_credits</code>. Monthly credits cover eligible Claude print and SDK calls. Usage credits are paid extras.</p>
-            <p>To put funded API budgets first, return <code>ctx.api_budgets + ctx.included</code>. Filter budgets by <code>b.id</code>, <code>b.key_id</code> or <code>b.usd_left</code>. Use <code>budget_id("Work")</code> to look up an ID by display name. Run <code>apx limit</code> to list budgets.</p>
+            <p><code>s.eligible("included_subscription_usage")</code> checks for confirmed usage covered by the subscription at no extra charge. Check <code>s.remaining</code> as a percentage or <code>s.runway_hours</code> for time left. Missing measurements are <code>None</code>. <code>s.active_sessions</code> counts sessions in the last 30 minutes.</p>
+            <p><code>ctx.included_subscription_usage</code> lets the current login try its allowance even if readings are missing. <code>ctx.api_credits</code> covers eligible Claude print and SDK calls. <code>ctx.api_budgets</code> uses your API keys. <code>ctx.usage_credits</code> pays for extras on the subscription.</p>
+            <p>To put funded API budgets first, return <code>ctx.api_budgets + ctx.included_subscription_usage</code>. Filter budgets by <code>b.id</code>, <code>b.key_id</code> or <code>b.usd_left</code>. Use <code>budget_id("Work")</code> to look up an ID by display name. Run <code>apx limit</code> to list budgets.</p>
             <p>Preview sends no model requests. Try <code>apx routing explain claude</code> in a project folder to include checkout history.</p>
           </details>
           <form id="rules-preview">
