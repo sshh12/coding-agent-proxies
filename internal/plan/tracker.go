@@ -457,7 +457,7 @@ func (t *Tracker) Decide(sub keystore.Subscription, model string, keyOK bool, ke
 	}
 	if other := t.elsewhere(sub, model, now); other != nil {
 		d.Refusal = fmt.Sprintf("%s's %s is used up%s, and %s. %s still has included usage.",
-			sub.ShortName(), sp.Window, untilText(sp.Until, now), keyWhyText(keyWhy), other.ShortName())
+			sub.Name, sp.Window, untilText(sp.Until, now), keyWhyText(keyWhy), other.Name)
 		d.Other = other
 		return d
 	}
@@ -466,7 +466,7 @@ func (t *Tracker) Decide(sub keystore.Subscription, model string, keyOK bool, ke
 		d.Steps = append(d.Steps, StepCredits)
 	case paid.CanPay:
 		d.Refusal = fmt.Sprintf("%s's %s is used up%s, and %s. Paying with usage credits is turned off in the dashboard.",
-			sub.ShortName(), sp.Window, untilText(sp.Until, now), keyWhyText(keyWhy))
+			sub.Name, sp.Window, untilText(sp.Until, now), keyWhyText(keyWhy))
 	default:
 		// Nothing can be billed, so ask anyway: the provider's own refusal is the clearest
 		// message, and an early reset or a bigger plan shows up right here.
@@ -628,15 +628,15 @@ func (t *Tracker) Record(sub keystore.Subscription, model, source, label, reason
 	now := t.now()
 	if reason == "" {
 		if sp := t.spent(sub.ID, model, now); sp != nil {
-			reason = sub.ShortName() + "'s " + sp.Window + " is used up"
+			reason = sub.Name + "'s " + sp.Window + " is used up"
 		} else if source == "plan" {
-			reason = sub.ShortName() + " has included usage"
+			reason = sub.Name + " has included usage"
 		}
 	}
 	k := sub.Tool + "|" + sub.ID + "|" + Family(model)
 	if old, ok := t.source[k]; ok && old != label || !ok && source != "plan" {
 		if !ok {
-			old = sub.ShortName()
+			old = sub.Name
 		}
 		if old != label {
 			t.events = append([]Event{{TS: now, Tool: sub.Tool, Model: model, From: old, To: label, Reason: reason}}, t.events...)

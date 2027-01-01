@@ -10,7 +10,7 @@ func TestSubscriptionNames(t *testing.T) {
 	e := setupAuto(t)
 	before := e.srv.keys.Data()
 	admin := map[string]string{"X-Cap-Admin": e.adminTok}
-	const body = `{"name":"Home office","short":"Office","aliases":["lab","test-1"]}`
+	const body = `{"name":"Home office","aliases":["lab","test-1"]}`
 	for _, test := range []struct {
 		path, body string
 		auth       map[string]string
@@ -20,7 +20,7 @@ func TestSubscriptionNames(t *testing.T) {
 		{"alt", body, map[string]string{"Authorization": "Bearer " + e.clientTok}, 401},
 		{"alt", body, admin, 200},
 		{"codex", `{"name":"Bad","aliases":["LAB"]}`, admin, 400},
-		{"codex", `{"name":"Office"}`, admin, 400},
+		{"codex", `{"name":"LAB"}`, admin, 400},
 		{"codex", `{"name":"Bad","short":"Alt"}`, admin, 400},
 		{"codex", `{"name":"Bad","aliases":["CLAUDE"]}`, admin, 400},
 		{"codex", `{"name":"Bad","aliases":["--flag"]}`, admin, 400},
@@ -36,13 +36,13 @@ func TestSubscriptionNames(t *testing.T) {
 	}
 	after := e.srv.keys.Data()
 	sub := after.Sub("alt")
-	if sub.Name != "Home office" || sub.Short != "Office" || len(sub.Aliases) != 2 || sub.Dir != before.Sub("alt").Dir || after.Sub("codex").Name != before.Sub("codex").Name {
+	if sub.Name != "Home office" || strings.Join(sub.Aliases, ",") != "lab,test-1,alt" || sub.Dir != before.Sub("alt").Dir || after.Sub("codex").Name != before.Sub("codex").Name {
 		t.Fatal("account update lost data")
 	}
 	resp := e.do(t, "GET", "/api/subscriptions", admin, "")
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
-	if !strings.Contains(string(b), "test-1") || strings.Contains(string(b), `"dir"`) || strings.Contains(string(b), e.adminTok) {
+	if !strings.Contains(string(b), "test-1") || strings.Contains(string(b), `"short"`) || strings.Contains(string(b), `"dir"`) || strings.Contains(string(b), e.adminTok) {
 		t.Fatal("invalid subscription document")
 	}
 }

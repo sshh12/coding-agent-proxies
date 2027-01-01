@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -156,19 +157,14 @@ func ProviderOf(tool string) Provider {
 // CLI's own config directory, and the CLI running there owns the login.
 type Subscription struct {
 	ID      string   `json:"id"`
-	Tool    string   `json:"tool"`              // claude | codex
-	Name    string   `json:"name"`              // shown on cards, e.g. "Work Claude"
-	Short   string   `json:"short,omitempty"`   // shown in tooltips, e.g. "Work"
-	Aliases []string `json:"aliases,omitempty"` // additional names for --account and cap use
-	Dir     string   `json:"dir"`               // CLAUDE_CONFIG_DIR / CODEX_HOME
+	Tool    string   `json:"tool"`    // claude | codex
+	Name    string   `json:"name"`    // shown on cards, e.g. "Work Claude"
+	Aliases []string `json:"aliases"` // names for --account and cap use, including the stable ID
+	Dir     string   `json:"dir"`     // CLAUDE_CONFIG_DIR / CODEX_HOME
 }
 
-// ShortName falls back to the full name.
-func (s Subscription) ShortName() string {
-	if s.Short != "" {
-		return s.Short
-	}
-	return s.Name
+func (s Subscription) HasAlias(name string) bool {
+	return slices.ContainsFunc(s.Aliases, func(a string) bool { return strings.EqualFold(a, name) })
 }
 
 // SetCurrent chooses the subscription new sessions of a tool start on.
@@ -374,6 +370,12 @@ func (d *Data) normalize() bool {
 			k.Budget, changed = d.Budgets[0].ID, true
 		}
 	}
+	for i := range d.Subscriptions {
+		s := &d.Subscriptions[i]
+		if !s.HasAlias(s.ID) {
+			s.Aliases, changed = append(s.Aliases, s.ID), true
+		}
+	}
 	if len(d.Clients) == 0 {
 		d.Clients, changed = []Client{{Name: "local", Token: randToken("cap_")}}, true
 	}
@@ -455,7 +457,7 @@ func (d *Data) Validate() error {
 				return fmt.Errorf("duplicate account alias %q", alias)
 			}
 			for _, other := range d.Subscriptions {
-				if strings.EqualFold(alias, other.ID) || other.ID != s.ID && (strings.EqualFold(alias, other.Name) || strings.EqualFold(alias, other.Short)) {
+				if other.ID != s.ID && (strings.EqualFold(alias, other.ID) || strings.EqualFold(alias, other.Name)) {
 					return fmt.Errorf("%q is already used by account %s", alias, other.ID)
 				}
 			}
@@ -646,9 +648,28 @@ func (s *Store) load() error {
 	if err != nil {
 		return err
 	}
-	var d Data
-	if err := json.Unmarshal(b, &d); err != nil {
+	// Read the former short name once, then save only the canonical aliases.
+	var file struct {
+		Data
+		Subscriptions []struct {
+			Subscription
+			Short string `json:"short"`
+		} `json:"subscriptions"`
+	}
+	if err := json.Unmarshal(b, &file); err != nil {
 		return fmt.Errorf("parse %s: %w", s.path, err)
+	}
+	d := file.Data
+	migrated := false
+	for _, row := range file.Subscriptions {
+		sub := row.Subscription
+		if name := strings.TrimSpace(row.Short); name != "" {
+			if !strings.EqualFold(name, sub.ID) && !sub.HasAlias(name) {
+				sub.Aliases = append(sub.Aliases, name)
+			}
+			migrated = true
+		}
+		d.Subscriptions = append(d.Subscriptions, sub)
 	}
 	var old v1
 	upgraded := d.Version < 2 && json.Unmarshal(b, &old) == nil && old.Profiles != nil
@@ -658,7 +679,7 @@ func (s *Store) load() error {
 	if d.Version >= 2 && len(d.Budgets) == 0 { // else a typo would remove every limit
 		return fmt.Errorf("%s: \"budgets\" is missing", s.path)
 	}
-	changed := d.normalize() || upgraded
+	changed := d.normalize() || upgraded || migrated
 	if err := d.Validate(); err != nil {
 		return fmt.Errorf("%s: %w", s.path, err)
 	}

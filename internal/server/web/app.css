@@ -89,6 +89,38 @@ h2 { font-size: 15px; margin: 0 0 2px; font-weight: 600; }
 .subscription .acct-head button { margin-left: auto; }
 .subscription .actions { flex-wrap: wrap; font-size: 13px; }
 .subscription code { overflow-wrap: anywhere; }
+.subscription .form { display: grid; grid-template-columns: minmax(160px, 1fr) minmax(280px, 2fr) auto; align-items: start; margin: 0; }
+.subscription input[name="name"] { height: 38px; color: var(--ink); font-size: 13px; }
+.subscription .btn.primary { margin-top: 22px; min-height: 38px; }
+.subscription .btn:disabled { cursor: default; color: var(--ink-2); background: var(--hover); border-color: transparent; }
+.alias-field { min-width: 0; font-size: 12.5px; }
+.alias-field .err-text:not(:empty) { display: block; margin-top: 5px; overflow-wrap: anywhere; }
+.alias-box {
+  display: flex; gap: 5px; align-items: center; flex-wrap: wrap; margin-top: 4px;
+  padding: 5px; border-radius: 7px; background: var(--surface); border: 1px solid var(--ring);
+}
+.alias-box:has(input:focus) { outline: 2px solid var(--accent); outline-offset: 1px; }
+.alias-box:has([aria-invalid]) { outline-color: var(--critical); border-color: var(--critical); }
+.alias-chips { display: contents; }
+.alias-chip {
+  display: inline-flex; align-items: center; gap: 3px; max-width: 100%; min-height: 26px;
+  padding-left: 9px; border-radius: 6px; background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  font: 12.5px ui-monospace, "Cascadia Mono", Consolas, monospace; overflow-wrap: anywhere;
+}
+.alias-chip.permanent { color: var(--ink-2); background: var(--hover); padding-inline: 8px; gap: 5px; }
+.alias-chip .icon { width: 12px; height: 12px; }
+.alias-chip button {
+  cursor: pointer; color: var(--ink-2); background: transparent; border: 0; border-radius: 5px;
+  font: 17px/1 system-ui; flex: none; width: 25px; height: 26px; padding: 0 0 2px;
+}
+.alias-chip button:hover { background: var(--hover); color: var(--critical); }
+.alias-entry { display: flex; flex: 1 1 145px; gap: 4px; min-width: 0; }
+.alias-entry input[type="text"] { width: 100%; background: transparent; padding: 3px 5px; outline: none; border: 0; font-size: 13px; }
+.alias-entry .btn { flex: none; min-height: 26px; }
+@media (max-width: 720px) {
+  .subscription .form { grid-template-columns: minmax(0, 1fr); }
+  .subscription .btn.primary { margin: 0; justify-self: start; }
+}
 #tab-subscriptions .sub code { white-space: nowrap; }
 #breakdown-title { border-top: 1px solid var(--grid); margin: 16px 0 6px; padding-top: 16px; }
 #usage-chart .controls label { flex-wrap: wrap; }

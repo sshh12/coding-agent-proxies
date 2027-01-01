@@ -35,12 +35,13 @@ const historyCols = "response_id, ts, provider, account, client, project, sessio
 // through a 15-minute rollup, so use the original timestamps from both sources.
 func (d *DB) PlanRequests(ctx context.Context, account string, from, to time.Time) (int64, error) {
 	const used = `account = ?1 AND ts >= ?2 AND ts < ?3 AND model != ''
+		AND NOT (provider = 'openai' AND model = ?5)
 		AND input_tokens + cache_read_tokens + cache_write_5m_tokens + cache_write_1h_tokens + output_tokens > 0`
 	var n int64
 	err := d.db.QueryRowContext(ctx, `SELECT
 		(SELECT COUNT(*) FROM requests WHERE `+used+` AND managed = 0 AND billing = ?4) +
 		(SELECT COUNT(*) FROM history WHERE `+used+`)`,
-		account, from.UnixMilli(), to.UnixMilli(), BillingIncluded).Scan(&n)
+		account, from.UnixMilli(), to.UnixMilli(), BillingIncluded, CodexAutoReview).Scan(&n)
 	return n, err
 }
 

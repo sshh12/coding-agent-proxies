@@ -20,15 +20,15 @@ type statusDoc struct {
 
 // statusRoute says what one auto command is doing.
 type statusRoute struct {
-	Tool        string     `json:"tool"`         // claude | codex
-	Command     string     `json:"command"`      // claude-auto | codex-auto
-	Current     string     `json:"current"`      // account id new sessions start on
-	CurrentName string     `json:"current_name"` // its short name
-	Source      string     `json:"source"`       // what paid for the latest request: plan | api | credits | none (refused) | idle (no recent request)
-	SourceName  string     `json:"source_name"`  // e.g. "Work", "Side project" (an API budget), "Work usage credits"
-	Model       string     `json:"model"`        // latest request's model
-	LastUsed    *time.Time `json:"last_used"`    // null when it never ran
-	Note        string     `json:"note"`         // one line worth reading, e.g. "Work is used up until Tue 12:00 AM. Home has room."
+	Tool        string     `json:"tool"`    // claude | codex
+	Command     string     `json:"command"` // claude-auto | codex-auto
+	Current     string     `json:"current"` // account id new sessions start on
+	CurrentName string     `json:"current_name"`
+	Source      string     `json:"source"`      // what paid for the latest request: plan | api | credits | none (refused) | idle (no recent request)
+	SourceName  string     `json:"source_name"` // e.g. "Work", "Side project" (an API budget), "Work usage credits"
+	Model       string     `json:"model"`       // latest request's model
+	LastUsed    *time.Time `json:"last_used"`   // null when it never ran
+	Note        string     `json:"note"`        // one line worth reading, e.g. "Work is used up until Tue 12:00 AM. Home has room."
 }
 
 type statusAccount struct {
@@ -36,7 +36,6 @@ type statusAccount struct {
 	Kind      string      `json:"kind"` // plan | budget
 	Tool      string      `json:"tool"` // claude | codex | "" (a budget can serve both)
 	Name      string      `json:"name"`
-	Short     string      `json:"short"`
 	Command   string      `json:"command"` // shown as a chip
 	Plan      string      `json:"plan"`    // "Max 20x", "API budget"; "" when it adds nothing
 	Current   bool        `json:"current"` // new auto sessions start here

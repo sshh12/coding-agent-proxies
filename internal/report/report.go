@@ -211,6 +211,8 @@ func billingName(r *store.Record) string {
 	switch {
 	case r.PaidBy != "":
 		return r.PaidBy
+	case r.FreeAutoReview():
+		return "Free safety check"
 	case r.Billing == store.BillingIncluded:
 		return "Included usage"
 	case r.Billing == store.BillingExtra:

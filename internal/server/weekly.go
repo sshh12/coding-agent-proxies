@@ -153,6 +153,9 @@ func (s *Server) limitWindow(ctx context.Context, w weeklyWindow, rows []store.R
 	if len(known) == 0 {
 		known = []limitPoint{{T: w.Seen, Used: used}}
 	}
+	counts := func(r *store.Record) bool {
+		return r.Account == w.sub.ID && !r.Managed && r.Billing != store.BillingExtra && !r.FreeAutoReview() && w.Applies(r.Model)
+	}
 
 	// Before the first reading only the shape is known: from what the sessions used.
 	v.Points = append(v.Points, limitPoint{T: from})
@@ -162,7 +165,7 @@ func (s *Server) limitWindow(ctx context.Context, w weeklyWindow, rows []store.R
 		sum := 0.0
 		for i := range rows {
 			r := &rows[i]
-			if r.Managed || r.Account != w.sub.ID || r.Billing == store.BillingExtra || r.TS.Before(from) || !r.TS.Before(first.T) || !w.Applies(r.Model) {
+			if r.TS.Before(from) || !r.TS.Before(first.T) || !counts(r) {
 				continue
 			}
 			hours[int(r.TS.Sub(from)/time.Hour)] += r.ValueUSD
@@ -183,7 +186,7 @@ func (s *Server) limitWindow(ctx context.Context, w weeklyWindow, rows []store.R
 	active := activeSessions{}
 	for i := range rows {
 		r := &rows[i]
-		if r.Account == w.sub.ID && !r.Managed && r.Billing != store.BillingExtra && (!r.TS.Before(from) || !r.LastTS.Before(from)) && w.Applies(r.Model) {
+		if (!r.TS.Before(from) || !r.LastTS.Before(from)) && counts(r) {
 			active.add(r, now)
 		}
 	}

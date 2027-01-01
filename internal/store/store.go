@@ -87,9 +87,22 @@ const (
 	BillingExternal = ""         // passthrough with the caller's own key, or a row from before this column
 )
 
+const CodexAutoReview = "codex-auto-review"
+
+// Auto-review safety checks are free with a ChatGPT login. This is a plan
+// benefit, not a zero API rate. See https://help.openai.com/en/articles/11369540
+func (r *Record) FreeAutoReview() bool {
+	return !r.Managed && r.Provider == "openai" && r.Model == CodexAutoReview &&
+		(r.Billing == BillingIncluded || r.Billing == BillingPlan || r.Billing == BillingExtra)
+}
+
 // SetPrice records a request's list price. Plan-included usage is worth that much but
 // costs nothing, so it never shows up as spend.
 func (r *Record) SetPrice(usd float64, ok bool, note string) {
+	if r.FreeAutoReview() {
+		// A similarly named API model is not a meaningful value for this check.
+		usd, ok, note = 0, true, "Free with ChatGPT. Does not count toward plan limits."
+	}
 	r.ValueUSD, r.CostUSD, r.Priced, r.PriceNote = usd, usd, ok, note
 	if r.Billing == BillingIncluded || r.Billing == BillingPlan {
 		r.CostUSD = 0

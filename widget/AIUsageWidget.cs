@@ -365,7 +365,7 @@ namespace AIUsageWidget
 
     sealed class Account
     {
-        public readonly string Id, Kind, Tool, Name, Short, Command, Plan, Status, Note, Severity;
+        public readonly string Id, Kind, Tool, Name, Command, Plan, Status, Note, Severity;
         public readonly bool Current;
         public readonly DateTime? CheckedAt;
         public readonly double? Percent;
@@ -374,7 +374,7 @@ namespace AIUsageWidget
         public Account(Dictionary<string, object> d)
         {
             Id = Json.Str(d, "id"); Kind = Json.Str(d, "kind"); Tool = Json.Str(d, "tool"); Name = Json.Str(d, "name");
-            Short = Json.Str(d, "short"); Command = Json.Str(d, "command"); Plan = Json.Str(d, "plan"); Status = Json.Str(d, "status");
+            Command = Json.Str(d, "command"); Plan = Json.Str(d, "plan"); Status = Json.Str(d, "status");
             Note = Json.Str(d, "note"); Severity = Json.Str(d, "severity"); Current = Json.Bool(d, "current");
             CheckedAt = Json.Time(d, "checked_at"); Percent = Json.Num(d, "percent");
             foreach (Dictionary<string, object> r in Json.List(d, "rows")) Rows.Add(new Row(r));
@@ -444,7 +444,7 @@ namespace AIUsageWidget
             string tip = "";
             foreach (Account a in doc == null ? new List<Account>() : doc.Accounts)
             {
-                string part = (a.Short == "" ? a.Name : a.Short) + " " + (a.Percent == null ? "?" : Percent(a.Percent.Value));
+                string part = a.Name + " " + (a.Percent == null ? "?" : Percent(a.Percent.Value));
                 string next = tip == "" ? part : tip + " | " + part;
                 if (prefix.Length + 1 + next.Length > 63) break;
                 tip = next;

@@ -160,9 +160,9 @@ func setupAuto(t *testing.T) *autoEnv {
 			{ID: "oai", Provider: keystore.OpenAI, Label: "oai", Secret: oaiKey, CreatedAt: now, UpdatedAt: now},
 		}
 		d.Subscriptions = []keystore.Subscription{
-			{ID: "alt", Tool: keystore.ToolClaude, Name: "My Claude Alt", Short: "Alt", Dir: t.TempDir()},
-			{ID: "claude", Tool: keystore.ToolClaude, Name: "My Claude", Short: "Claude", Dir: t.TempDir()},
-			{ID: "codex", Tool: keystore.ToolCodex, Name: "My Codex", Short: "Codex", Dir: t.TempDir()},
+			{ID: "alt", Tool: keystore.ToolClaude, Name: "My Claude Alt", Dir: t.TempDir()},
+			{ID: "claude", Tool: keystore.ToolClaude, Name: "My Claude", Dir: t.TempDir()},
+			{ID: "codex", Tool: keystore.ToolCodex, Name: "My Codex", Dir: t.TempDir()},
 		}
 		d.Budgets[0].Name = "Team"
 		return nil
@@ -465,6 +465,61 @@ func TestAutoCodex(t *testing.T) {
 				t.Errorf("%+v", r)
 			}
 		})
+	}
+}
+
+func TestChatGPTReviewPricing(t *testing.T) {
+	e := setupAuto(t)
+	ctx := t.Context()
+	body := strings.ReplaceAll(astraBody, "gpt-6.2-astra", store.CodexAutoReview)
+	var response []string
+	for _, line := range codexOK {
+		response = append(response, strings.ReplaceAll(line, "gpt-6.2-astra", store.CodexAutoReview))
+	}
+	e.p.plan = []reply{stream(response)}
+	if st, _ := e.codex(t, body); st != 200 {
+		t.Fatal(st)
+	}
+	r := e.rows(t)[0]
+	if !r.Priced || r.CostUSD != 0 || r.ValueUSD != 0 || !strings.Contains(r.PriceNote, "Free") || r.InputTokens == 0 {
+		t.Fatalf("review: %+v", r)
+	}
+	// An older proxy estimated a positive API value for both kinds of record.
+	r.Priced, r.ValueUSD, r.ResponseID = false, 12, "old-review"
+	if err := e.srv.db.Insert(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	r.ResponseID = "logged-review"
+	if err := e.srv.db.AddHistory(ctx, store.LogFile{Path: "review"}, []store.Record{r}); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.repriceUnpriced()
+	if u, err := e.srv.db.Unpriced(ctx); err != nil || len(u) != 0 {
+		t.Fatal(u, err)
+	}
+	rows, err := e.srv.db.Rollup(ctx, store.Filter{History: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n int64
+	for _, row := range rows {
+		if row.ValueUSD != 0 || row.CostUSD != 0 || row.NUnpriced != 0 {
+			t.Fatal(row)
+		}
+		n += row.N
+	}
+	if n != 3 {
+		t.Fatalf("lost requests: %d", n)
+	}
+	if n, err := e.srv.db.PlanRequests(ctx, "codex", r.TS.Add(-time.Minute), r.TS.Add(time.Minute)); err != nil || n != 0 {
+		t.Fatalf("free reviews counted against plan: %d, %v", n, err)
+	}
+	for _, billing := range []string{store.BillingExternal, store.BillingKey} {
+		r.Billing, r.Managed = billing, billing == store.BillingKey
+		e.srv.priceRecord(&r)
+		if r.CostUSD <= 0 || r.Priced {
+			t.Fatalf("unlisted API usage must keep its estimate: %+v", r)
+		}
 	}
 }
 

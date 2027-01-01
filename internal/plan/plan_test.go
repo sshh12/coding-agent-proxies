@@ -25,9 +25,9 @@ const (
 
 var (
 	t0   = time.Date(2026, 12, 21, 18, 0, 0, 0, time.UTC)
-	alt  = keystore.Subscription{ID: "alt", Tool: keystore.ToolClaude, Name: "My Claude Alt", Short: "Alt"}
-	main = keystore.Subscription{ID: "claude", Tool: keystore.ToolClaude, Name: "My Claude", Short: "Claude"}
-	cdx  = keystore.Subscription{ID: "codex", Tool: keystore.ToolCodex, Name: "My Codex", Short: "Codex"}
+	alt  = keystore.Subscription{ID: "alt", Tool: keystore.ToolClaude, Name: "My Claude Alt"}
+	main = keystore.Subscription{ID: "claude", Tool: keystore.ToolClaude, Name: "My Claude"}
+	cdx  = keystore.Subscription{ID: "codex", Tool: keystore.ToolCodex, Name: "My Codex"}
 )
 
 type clock struct{ t time.Time }
@@ -384,7 +384,7 @@ func TestRecordAndView(t *testing.T) {
 	tr.Record(alt, opus, "api", "Team", "", "run1", "")
 	tr.Record(alt, opus, "api", "Team", "", "run1", "")
 	v := tr.View()
-	if len(v.Events) != 1 || v.Events[0].From != "Alt" || v.Events[0].To != "Team" || v.Events[0].Reason != "Alt's weekly limit is used up" {
+	if len(v.Events) != 1 || v.Events[0].From != "Alt" || v.Events[0].To != "Team" || v.Events[0].Reason != "My Claude Alt's weekly limit is used up" {
 		t.Fatalf("events: %+v", v.Events)
 	}
 	if r, ok := tr.Run("run1"); !ok || r.Session != "sess1" || r.Model != opus {

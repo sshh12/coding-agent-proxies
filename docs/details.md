@@ -59,7 +59,7 @@ cap use claude                     # start new sessions on another account (also
 claude-auto --account claude       # only this session
 cap accounts detect                # after signing in to another account
 cap accounts add --tool claude --id work --name "Work Claude" --dir D:\claude-work   # a login in any other folder
-cap accounts rename claude-work "Work Claude" --short Work
+cap accounts rename claude-work "Work Claude" --aliases work,office
 ```
 
 The local proxy passes on the login that Claude Code or Codex sent with the request, only to the provider it belongs to. It
@@ -235,8 +235,9 @@ cap pricing update --tag v1.111.0      # for development: change the built-in li
   on your subscription and it then runs out, an API key can't continue that conversation. The session says so. The same goes for
   two OpenAI keys from different organizations.
 * Codex shows "Running without the shared background server… requires embedded mode" because of the `-c` option. That is expected.
-* Codex's `approvals_reviewer = "auto_review"` uses the `codex-auto-review` model, which only ChatGPT subscriptions have. If it fails
-  while an API budget pays, run `codex-auto -c approvals_reviewer="user"`.
+* With a ChatGPT login, [OpenAI makes automatic safety reviews free](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan).
+  The dashboard keeps `codex-auto-review` requests and tokens visible, assigns them $0 cost and value, and excludes
+  them from plan limits. API key requests still use API pricing.
 * Claude's thinking blocks belong to the account that made them. After a switch between subscription and API key, the API drops older
   ones without billing them. The conversation's text carries over.
 

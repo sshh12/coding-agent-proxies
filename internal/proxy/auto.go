@@ -370,7 +370,7 @@ func dropBeta(h http.Header, prefix string) {
 // paid notes what paid for a delivered response. Without ok it was an ordinary error,
 // which proves nothing about limits.
 func (a *autoCall) paid(step plan.Step, reading plan.Reading, start time.Time, ok bool) {
-	source, label := "plan", a.sub.ShortName()
+	source, label := "plan", a.sub.Name
 	switch {
 	case step == plan.StepKey:
 		source, label = "api", a.budgetName()
@@ -383,7 +383,7 @@ func (a *autoCall) paid(step plan.Step, reading plan.Reading, start time.Time, o
 		}
 	case reading.Billed || step == plan.StepCredits && (len(reading.Windows) == 0 || spentIn(reading, a.model) ||
 		a.prov == keystore.OpenAI && a.p.Plans.Offer(a.sub, a.model).Spent != nil): // ChatGPT's headers leave out a model's own limit
-		source, label = "credits", a.sub.ShortName()+" usage credits"
+		source, label = "credits", a.sub.Name+" usage credits"
 		a.rec.Billing = store.BillingExtra
 	default:
 		a.rec.Billing = store.BillingIncluded
@@ -611,7 +611,7 @@ func (a *autoCall) throttled(ctx context.Context, f *failure) (outcome, string) 
 	if ok, _ := a.nextKey(); ok && !a.p.Plans.Labels().NoAPICredits {
 		return useNext, ""
 	}
-	return deliver, a.sub.ShortName() + " is being rate limited"
+	return deliver, a.sub.Name + " is being rate limited"
 }
 
 // pause waits out a short Retry-After, once per request.

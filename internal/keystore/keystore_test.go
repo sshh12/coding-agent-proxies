@@ -55,6 +55,37 @@ func TestValidationRejectsBadEdits(t *testing.T) {
 	}
 }
 
+func TestMigrateAccountAliases(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "keys.json")
+	const old = `{"version":2,"budgets":[{"id":"main","name":"Main"}],"current":{"claude":"work"},
+		"subscriptions":[
+			{"id":"work","tool":"claude","name":"Office","short":"Lab","dir":"a","aliases":["lab"]},
+			{"id":"codex","tool":"codex","name":"Personal","short":"Codex","dir":"b"},
+			{"id":"side","tool":"claude","name":"Side account","short":"Spare","dir":"c"}
+		]}`
+	if err := os.WriteFile(path, []byte(old), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		ks, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := ks.Data()
+		for id, want := range map[string]string{"work": "lab,work", "codex": "codex", "side": "Spare,side"} {
+			if sub := d.Sub(id); sub == nil || strings.Join(sub.Aliases, ",") != want {
+				t.Fatalf("migrated %s: %+v", id, sub)
+			}
+		}
+		if d.CurrentSub(ToolClaude).ID != "work" {
+			t.Fatal("default changed")
+		}
+		if b, err := os.ReadFile(path); err != nil || strings.Contains(string(b), `"short"`) {
+			t.Fatal("old field left on disk")
+		}
+	}
+}
+
 func TestHandEditReloadAndBrokenFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "keys.json")
 	ks, _ := Open(path)

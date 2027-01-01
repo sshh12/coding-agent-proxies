@@ -33,9 +33,11 @@ def observations(db):
     # manually entered credit balances are not part of the request log.
     for ts, account, session, cost, fp, managed in db.execute("""
         SELECT ts, account, COALESCE(NULLIF(session_id,''),run_id), cost_usd, key_fp, managed
-        FROM requests WHERE model != '' AND (managed=1 OR billing='included')
+        FROM requests WHERE model != '' AND (managed=1 OR
+            (billing='included' AND NOT (provider='openai' AND model='codex-auto-review')))
           AND input_tokens+output_tokens+cache_read_tokens+cache_write_5m_tokens+cache_write_1h_tokens>0
         UNION ALL SELECT ts, account, session_id, 0, '', 0 FROM history
+        WHERE NOT (provider='openai' AND model='codex-auto-review')
     """):
         i = ts // STEP
         if managed:

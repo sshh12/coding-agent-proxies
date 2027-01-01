@@ -19,10 +19,22 @@ import (
 
 const accountsUsage = `cap accounts                    list your Claude and Codex plans, in order of preference
 cap accounts detect             add every Claude and Codex login found in your home folder
-cap accounts add --tool claude|codex --id ID --name NAME --dir DIR [--short NAME] [--first]
-cap accounts rename ACCOUNT NAME [--short NAME]
+cap accounts add --tool claude|codex --id ID --name NAME --dir DIR [--aliases a,b] [--first]
+cap accounts rename ACCOUNT NAME [--aliases a,b]
 cap accounts remove ACCOUNT     forget an account (its login and files stay where they are)
 `
+
+func aliasFlag(fs *flag.FlagSet, dest *[]string) {
+	fs.Func("aliases", "comma-separated account aliases", func(value string) error {
+		*dest = []string{}
+		for _, alias := range strings.Split(value, ",") {
+			if name := strings.TrimSpace(alias); name != "" {
+				*dest = append(*dest, name)
+			}
+		}
+		return nil
+	})
+}
 
 func cmdAccounts(args []string) int {
 	ks, err := keystore.Open(paths.KeysFile())
@@ -53,7 +65,7 @@ func cmdAccounts(args []string) int {
 		fs.StringVar(&s.Tool, "tool", "", "claude or codex")
 		fs.StringVar(&s.ID, "id", "", "short id, e.g. alt")
 		fs.StringVar(&s.Name, "name", "", "name shown on cards")
-		fs.StringVar(&s.Short, "short", "", "name for tight places")
+		aliasFlag(fs, &s.Aliases)
 		fs.StringVar(&s.Dir, "dir", "", "the CLI's config folder for this login")
 		first := fs.Bool("first", false, "put it before the other accounts")
 		fs.Parse(args[1:])
@@ -78,7 +90,8 @@ func cmdAccounts(args []string) int {
 			break
 		}
 		fs := flag.NewFlagSet("accounts rename", flag.ExitOnError)
-		short := fs.String("short", "", "name for tight places")
+		var aliases []string
+		aliasFlag(fs, &aliases)
 		fs.Parse(args[3:])
 		if err := ks.Update(func(d *keystore.Data) error {
 			found, err := launcher.FindAccount(d.Subscriptions, args[1])
@@ -87,8 +100,8 @@ func cmdAccounts(args []string) int {
 			}
 			s := d.Sub(found.ID)
 			s.Name = args[2]
-			if *short != "" {
-				s.Short = *short
+			if aliases != nil {
+				s.Aliases = aliases
 			}
 			return nil
 		}); err != nil {

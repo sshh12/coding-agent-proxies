@@ -204,6 +204,7 @@ const ICONS = {
   crit: ["M5.2 1.2h5.6l4 4v5.6l-4 4H5.2l-4-4V5.2Z", "M8 4.4v4.4M8 11v.6"],
   info: ["M8 1.4a6.6 6.6 0 1 0 0 13.2A6.6 6.6 0 1 0 8 1.4Z", "M8 7.4v4M8 4.6v.6"],
   check: ["", "M3 8.6l3.2 3.2L13 4.8"],
+  lock: ["", "M5 7V5a3 3 0 0 1 6 0v2M3 7h10v7H3Z"],
 };
 function icon(kind, label) {
   const [shape, mark] = ICONS[kind];
@@ -496,43 +497,125 @@ async function loadSubscriptions() {
   try {
     const accounts = await api("/api/subscriptions");
     if (seq !== subscriptionSeq) return;
-    subscriptions.replaceChildren(...accounts.map(subscriptionForm));
+    subscriptions.replaceChildren(...accounts.map((a) => subscriptionForm(a, accounts)));
     if (!accounts.length) subscriptions.append(el("p", { class: "muted", text: "No subscriptions found." }));
   } catch (e) { subscriptions.replaceChildren(el("p", { class: "err-text", text: e.message })); }
 }
 
-function subscriptionForm(a) {
-  const field = (label, name, value, placeholder) => el("label", { class: "grow" }, label,
-    el("input", { type: "text", name, value: value || "", required: name === "name", placeholder, spellcheck: "false" }));
-  const command = el("code", { text: `${a.tool}-auto --account ${a.aliases?.[0] || a.id}` });
+function aliasEditor(a, accounts, changed) {
+  const id = "alias-" + a.id;
+  const same = (x, y) => x.toLowerCase() === y.toLowerCase();
+  const permanent = el("span", { class: "alias-chip permanent", title: "Permanent account ID" },
+    icon("lock", "Permanent account ID"), a.id);
+  const chips = el("div", { class: "alias-chips" });
+  const error = el("span", { id: id + "-error", class: "err-text", role: "alert" });
+  const input = el("input", { id, type: "text", placeholder: "New alias", spellcheck: "false", autocapitalize: "none",
+    "aria-describedby": id + "-error", enterkeyhint: "done" });
+  const add = el("button", { type: "button", class: "btn small", text: "+ Add", disabled: true });
+  const field = el("div", { class: "alias-field" }, el("label", { for: id, text: "Aliases" }),
+    el("div", { class: "alias-box" }, chips, el("div", { class: "alias-entry" }, input, add)), error);
+  const names = a.aliases.filter((name) => !same(name, a.id));
+  function clearError() {
+    input.removeAttribute("aria-invalid");
+    error.textContent = "";
+    add.disabled = !input.value.trim();
+  }
+  function render() {
+    chips.replaceChildren(permanent, ...names.map((name, i) => {
+      const remove = el("button", { type: "button", "aria-label": "Remove " + name, title: "Remove " + name, text: "×" });
+      remove.onclick = () => {
+        names.splice(i, 1);
+        render();
+        input.focus();
+        changed();
+      };
+      return el("span", { class: "alias-chip" }, el("span", { text: name }), remove);
+    }));
+    clearError();
+  }
+  function commit() {
+    const name = input.value.trim();
+    if (!name) return true;
+    const owner = accounts.find((other) => other !== a &&
+      (same(other.name, name) || other.aliases.some((x) => same(x, name))));
+    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(name)) {
+      error.textContent = "Start with a letter or number. Use up to 64 letters, numbers, dots, hyphens or underscores.";
+    } else if (same(a.id, name) || names.some((x) => same(x, name))) {
+      error.textContent = "This account already has that alias.";
+    } else if (owner) {
+      error.textContent = `Already used by ${owner.name}.`;
+    } else {
+      names.push(name);
+      input.value = "";
+      render();
+      changed();
+      return true;
+    }
+    input.setAttribute("aria-invalid", "true");
+    input.focus();
+    input.select();
+    return false;
+  }
+  add.onclick = () => { if (commit()) input.focus(); };
+  input.oninput = clearError;
+  input.onkeydown = (e) => {
+    if (e.isComposing) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      commit();
+    } else if (e.key === "Backspace" && !input.value && names.length) {
+      e.preventDefault();
+      chips.querySelectorAll("button")[names.length - 1].focus();
+    } else if (e.key === "Escape" && input.value) {
+      input.value = "";
+      clearError();
+      changed();
+    }
+  };
+  render();
+  return { field, commit, values: () => [...names, a.id], pending: () => !!input.value.trim() };
+}
+
+function subscriptionForm(a, accounts) {
+  const name = el("input", { type: "text", name: "name", value: a.name, required: true, spellcheck: "false" });
+  const aliases = aliasEditor(a, accounts, changed);
+  const example = () => `${a.tool}-auto --account ${a.aliases[0]}`;
+  const command = el("code", { text: example() });
   const msg = el("span", { role: "status" });
-  const save = el("button", { type: "submit", class: "btn primary", text: "Save" });
+  const save = el("button", { type: "submit", class: "btn primary", text: "Save", disabled: true });
+  const fields = el("fieldset", { class: "form", "aria-label": a.name },
+    el("label", {}, "Display name", name), aliases.field, save);
   const choose = el("button", { type: "button", class: "btn small", "data-default": a.id, disabled: a.current,
     text: a.current ? "Default for new sessions" : "Make default" });
   const form = el("form", { class: "subscription", "data-tool": a.tool, autocomplete: "off" },
-    el("div", { class: "acct-head" }, el("h3", { text: PROGRAM[a.tool] }), a.plan ? el("span", { class: "badge", text: a.plan }) : null,
-      el("span", { class: "muted", text: `ID · ${a.id}` }), choose),
-    el("div", { class: "form" }, field("Display name", "name", a.name), field("Short name", "short", a.short, "Use display name"),
-      field("Account aliases", "aliases", a.aliases?.join(", "), "e.g. home, personal"), save),
+    el("div", { class: "acct-head" }, el("h3", { text: PROGRAM[a.tool] }), a.plan ? el("span", { class: "badge", text: a.plan }) : null, choose),
+    fields,
     el("div", { class: "actions" }, command, msg));
   function say(text, error = false) {
     msg.className = error ? "err-text" : "ok-text";
     msg.textContent = text;
   }
-  form.oninput = () => say("");
+  function changed() {
+    say("");
+    save.disabled = name.value.trim() === a.name && !aliases.pending() && aliases.values().join() === a.aliases.join();
+  }
+  form.oninput = changed;
   form.onsubmit = async (e) => {
     e.preventDefault();
-    const data = Object.fromEntries(new FormData(form));
-    data.aliases = data.aliases.split(/[,\s]+/).filter(Boolean);
-    save.disabled = true;
+    if (!aliases.commit()) return;
+    const data = { name: name.value, aliases: aliases.values() };
+    fields.disabled = true;
     try {
-      const accounts = await api("/api/subscriptions/" + encodeURIComponent(a.id), { method: "POST", body: JSON.stringify(data) });
-      const updated = accounts.find((x) => x.id === a.id);
-      command.textContent = `${a.tool}-auto --account ${updated.aliases?.[0] || a.id}`;
-      say("Saved. The original ID still works.");
+      const result = await api("/api/subscriptions/" + encodeURIComponent(a.id), { method: "POST", body: JSON.stringify(data) });
+      Object.assign(a, result.find((x) => x.id === a.id));
+      fields.setAttribute("aria-label", a.name);
+      name.value = a.name;
+      command.textContent = example();
+      save.disabled = true;
+      say("Saved.");
       if (!syncOpen) loadSync();
     } catch (err) { say(err.message, true); }
-    finally { save.disabled = false; }
+    finally { fields.disabled = false; }
   };
   choose.onclick = async () => {
     const buttons = subscriptions.querySelectorAll(`[data-tool="${a.tool}"] [data-default]`);
@@ -1510,6 +1593,7 @@ function paidBy(r) {
 const refused = (r) => r.status >= 400 && !valueOf(r); // nothing was used, so nothing paid
 function costCell(r) {
   if (!r.model || (r.billing === "included" && refused(r))) return el("td", { class: "num" });
+  if (r.priced && !valueOf(r) && r.price_note) return el("td", { class: "num", text: usd(0), title: r.price_note });
   if (r.billing !== "included") return el("td", { class: "num", text: usd(r.cost_usd) });
   return el("td", { class: "num" }, el("span", { class: "muted", title: r.value_usd ? `Worth ${usd(r.value_usd)} at API prices` : "No price yet for this model", text: "included" }));
 }
@@ -1965,7 +2049,11 @@ async function loadPricing() {
   host.replaceChildren(
     el("h2", { text: "Prices" }),
     el("p", { class: "sub muted", text: "Costs are worked out by the local proxy from token counts and a public price list by LiteLLM. Only the list is used, none of LiteLLM's code. Prices for newer models are added by hand." }),
-    meta, unpriced, autoBox,
+    meta, unpriced,
+    p.free_auto_reviews ? el("p", {}, el("code", { text: "codex-auto-review" }),
+      " costs $0 with a ChatGPT login. These safety checks do not count toward plan limits. ",
+      el("a", { href: "https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan", target: "_blank", rel: "noopener", text: "OpenAI billing details" })) : null,
+    autoBox,
     el("div", { class: "actions" },
       el("button", { class: "btn", text: "Add missing prices", onclick: async () => { const r = await api("/api/pricing/reprice", { method: "POST", body: "{}" }); status.textContent = `Requests updated: ${r.updated.toLocaleString()}`; } }),
       el("button", { class: "btn", text: "Recalculate all costs", onclick: async () => { if (!confirm("Recalculate the cost of every past request with today's prices?")) return; const r = await api("/api/pricing/reprice", { method: "POST", body: JSON.stringify({ all: true }) }); status.textContent = `Requests updated: ${r.updated.toLocaleString()}`; } }),

@@ -279,7 +279,7 @@ func TestInheritedHeaders(t *testing.T) {
 }
 
 func TestFindAccount(t *testing.T) {
-	subs := []keystore.Subscription{{ID: "claude-alt", Name: "Claude Alt", Short: "Alt"}, {ID: "codex-alt", Name: "Codex Alt", Short: "Alt"}, {ID: "claude", Name: "Claude"}}
+	subs := []keystore.Subscription{{ID: "claude-alt", Name: "Claude Alt", Aliases: []string{"Alt", "claude-alt"}}, {ID: "codex-alt", Name: "Codex Alt", Aliases: []string{"Alt", "codex-alt"}}, {ID: "claude", Name: "Claude", Aliases: []string{"claude"}}}
 	for in, want := range map[string]string{"CLAUDE-ALT": "claude-alt", "codex alt": "codex-alt", "Claude": "claude"} {
 		if s, err := FindAccount(subs, in); err != nil || s.ID != want {
 			t.Errorf("%q: %q %v", in, s.ID, err)
@@ -288,7 +288,7 @@ func TestFindAccount(t *testing.T) {
 	if _, err := FindAccount(subs, "alt"); err == nil || !strings.Contains(err.Error(), "claude-alt or codex-alt") {
 		t.Error("ambiguous:", err)
 	}
-	if _, err := FindAccount(subs, "nope"); err == nil || !strings.Contains(err.Error(), "Your accounts: claude-alt (Alt), codex-alt (Alt), claude (Claude)") {
+	if _, err := FindAccount(subs, "nope"); err == nil || !strings.Contains(err.Error(), "Your accounts: Claude Alt (Alt, claude-alt), Codex Alt (Alt, codex-alt), Claude (claude)") {
 		t.Error("unknown:", err)
 	}
 	subs[1].Aliases = []string{"work", "research"}
@@ -345,7 +345,7 @@ func TestDetectAccounts(t *testing.T) {
 		t.Fatal(ids(added), err)
 	}
 	d := ks.Data()
-	if c := d.CurrentSub(keystore.ToolClaude); c.ID != "claude-alt" || c.ShortName() != "Alt" {
+	if c := d.CurrentSub(keystore.ToolClaude); c.ID != "claude-alt" || c.Name != "Claude Alt" || len(c.Aliases) == 0 || c.Aliases[0] != "alt" {
 		t.Errorf("the extra plan should be used first: %+v", c)
 	}
 	if added, _ = DetectAccounts(ks); len(added) != 0 {

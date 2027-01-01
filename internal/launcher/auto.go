@@ -117,8 +117,8 @@ func runAuto(t autoTool, args []string) int {
 			return fail("%v", err)
 		}
 		if other, ok := find(subs, in.Other); ok && in.Spent != "" {
-			fmt.Fprintf(os.Stderr, "\n%s. %s has included usage left (%.0f%% used).\n", in.Spent, other.ShortName(), in.OtherUsed)
-			if ask(fmt.Sprintf("Press s to start on %s, or any other key to stay on %s: ", other.ShortName(), sub.ShortName())) == 's' {
+			fmt.Fprintf(os.Stderr, "\n%s. %s has included usage left (%.0f%% used).\n", in.Spent, other.Name, in.OtherUsed)
+			if ask(fmt.Sprintf("Press s to start on %s, or any other key to stay on %s: ", other.Name, sub.Name)) == 's' {
 				sub = other
 			}
 		}
@@ -152,8 +152,8 @@ func runAuto(t autoTool, args []string) int {
 		if !ok {
 			return code
 		}
-		fmt.Fprintf(os.Stderr, "\n%s. %s has included usage left (%.0f%% used).\n", in.Spent, other.ShortName(), in.OtherUsed)
-		if ask(fmt.Sprintf("Press s to continue this conversation on %s, or any other key to quit: ", other.ShortName())) != 's' {
+		fmt.Fprintf(os.Stderr, "\n%s. %s has included usage left (%.0f%% used).\n", in.Spent, other.Name, in.OtherUsed)
+		if ask(fmt.Sprintf("Press s to continue this conversation on %s, or any other key to quit: ", other.Name)) != 's' {
 			return code
 		}
 		if _, err := CarrySession(t.tool, sub.Dir, other.Dir, in.Session); err != nil {
@@ -215,7 +215,7 @@ func find(subs []keystore.Subscription, id string) (keystore.Subscription, bool)
 	return keystore.Subscription{}, false
 }
 
-// FindAccount accepts an id, explicit alias, short name or display name.
+// FindAccount accepts an account alias or display name.
 func FindAccount(subs []keystore.Subscription, name string) (keystore.Subscription, error) {
 	var none keystore.Subscription
 	var named, all []string
@@ -224,11 +224,10 @@ func FindAccount(subs []keystore.Subscription, name string) (keystore.Subscripti
 		if strings.EqualFold(name, s.ID) {
 			return s, nil
 		}
-		if strings.EqualFold(name, s.Short) || strings.EqualFold(name, s.Name) ||
-			slices.ContainsFunc(s.Aliases, func(a string) bool { return strings.EqualFold(a, name) }) {
+		if strings.EqualFold(name, s.Name) || s.HasAlias(name) {
 			found, named = s, append(named, s.ID)
 		}
-		all = append(all, fmt.Sprintf("%s (%s)", s.ID, strings.Join(append([]string{s.ShortName()}, s.Aliases...), ", ")))
+		all = append(all, fmt.Sprintf("%s (%s)", s.Name, strings.Join(s.Aliases, ", ")))
 	}
 	switch len(named) {
 	case 1:
@@ -359,7 +358,7 @@ func (s *session) autoSummary(sub keystore.Subscription) {
 		}
 		parts = append(parts, p)
 	}
-	say("This session on %s: %s", sub.ShortName(), strings.Join(parts, " · "))
+	say("This session on %s: %s", sub.Name, strings.Join(parts, " · "))
 }
 
 // ---- arguments --------------------------------------------------------------------------
@@ -561,11 +560,11 @@ func bringSession(t autoTool, subs []keystore.Subscription, sub keystore.Subscri
 		copied, err := CarrySession(t.tool, o.Dir, sub.Dir, id)
 		switch {
 		case errors.Is(err, errDiverged):
-			warn("this conversation also went on separately on %s, and that part isn't here. To open that version, run this again with --account %s", o.ShortName(), o.ID)
+			warn("this conversation also went on separately on %s, and that part isn't here. To open that version, run this again with --account %s", o.Name, o.ID)
 		case err != nil:
-			warn("couldn't copy this conversation from %s: %v", o.ShortName(), err)
+			warn("couldn't copy this conversation from %s: %v", o.Name, err)
 		case copied:
-			say("Copied the latest version of this conversation from %s", o.ShortName())
+			say("Copied the latest version of this conversation from %s", o.Name)
 		}
 	}
 }
@@ -588,7 +587,8 @@ func DetectAccounts(ks *keystore.Store) ([]keystore.Subscription, error) {
 			suffix := strings.TrimPrefix(strings.TrimPrefix(filepath.Base(dir), "."+tool), "-")
 			s := keystore.Subscription{ID: tool, Tool: tool, Name: titleWord(tool), Dir: dir}
 			if suffix != "" {
-				s.ID, s.Name, s.Short = strings.ToLower(tool+"-"+suffix), titleWord(tool)+" "+titleWord(suffix), titleWord(suffix)
+				s.ID, s.Name = strings.ToLower(tool+"-"+suffix), titleWord(tool)+" "+titleWord(suffix)
+				s.Aliases = []string{suffix}
 			}
 			found = append(found, s)
 		}

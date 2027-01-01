@@ -204,7 +204,7 @@ func refreshSessions(t autoTool, subs []keystore.Subscription, sub keystore.Subs
 			}
 			id := sessionIDRe.FindString(filepath.Base(f))
 			if _, err := CarrySession(t.tool, o.Dir, sub.Dir, id); err != nil && !errors.Is(err, errDiverged) {
-				warn("couldn't bring conversation %s up to date from %s: %v", id, o.ShortName(), err)
+				warn("couldn't bring conversation %s up to date from %s: %v", id, o.Name, err)
 			}
 		}
 	}

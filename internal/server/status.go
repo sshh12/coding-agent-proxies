@@ -126,7 +126,7 @@ func (s *Server) status(ctx context.Context) statusDoc {
 }
 
 func (s *Server) route(tool string, cur *keystore.Subscription, v plan.View, now time.Time) statusRoute {
-	r := statusRoute{Tool: tool, Command: tool + "-auto", Current: cur.ID, CurrentName: cur.ShortName(), Source: "idle"}
+	r := statusRoute{Tool: tool, Command: tool + "-auto", Current: cur.ID, CurrentName: cur.Name, Source: "idle"}
 	l, ran := v.Last[tool]
 	if ran {
 		r.LastUsed, r.Model = timePtr(l.TS), l.Model
@@ -139,9 +139,9 @@ func (s *Server) route(tool string, cur *keystore.Subscription, v plan.View, now
 		model = l.Model
 	}
 	if o := s.plans.Offer(*cur, model); o.Spent != nil {
-		r.Note = fmt.Sprintf("%s's %s is used up until %s.", cur.ShortName(), o.Spent.Window, plan.When(o.Spent.Until, now))
+		r.Note = fmt.Sprintf("%s's %s is used up until %s.", cur.Name, o.Spent.Window, plan.When(o.Spent.Until, now))
 		if o.Other != nil {
-			r.Note += " " + o.Other.ShortName() + " has room."
+			r.Note += " " + o.Other.Name + " has room."
 		}
 	}
 	return r
@@ -167,7 +167,7 @@ func bar(id, label string, pct float64, sev string, reset time.Time) statusRow {
 
 func (s *Server) planCard(ctx context.Context, sub keystore.Subscription, a plan.Account, current bool, now time.Time) statusAccount {
 	c := statusAccount{
-		ID: sub.ID, Kind: "plan", Tool: sub.Tool, Name: sub.Name, Short: sub.ShortName(),
+		ID: sub.ID, Kind: "plan", Tool: sub.Tool, Name: sub.Name,
 		Plan: a.Plan, Current: current, Status: "ok", Note: a.Note, CheckedAt: timePtr(a.Checked), Severity: "normal", Rows: []statusRow{},
 	}
 	switch a.Problem {
@@ -343,7 +343,7 @@ func (s *Server) budgetCards(ctx context.Context, d *keystore.Data, now time.Tim
 			row.Segments = append(row.Segments, statusSegment{Name: n, Value: dollars(v), Share: share})
 		}
 		c := statusAccount{
-			ID: "budget:" + st.ID, Kind: "budget", Name: st.Name, Short: st.Name, Plan: "API budget",
+			ID: "budget:" + st.ID, Kind: "budget", Name: st.Name, Plan: "API budget",
 			Status: "ok", CheckedAt: &now, Percent: row.Percent, Severity: row.Severity, Rows: []statusRow{row},
 		}
 		off := true
@@ -440,11 +440,11 @@ func (s *Server) apiAuto(w http.ResponseWriter, r *http.Request) {
 	}
 	o := s.plans.Offer(*sub, out.Model)
 	if o.Spent != nil {
-		out.Spent = fmt.Sprintf("%s's %s is used up until %s", sub.ShortName(), o.Spent.Window, plan.When(o.Spent.Until, time.Now()))
+		out.Spent = fmt.Sprintf("%s's %s is used up until %s", sub.Name, o.Spent.Window, plan.When(o.Spent.Until, time.Now()))
 	}
 	out.Extra = o.Extra
 	if o.Other != nil {
-		out.Other, out.OtherName, out.OtherUsed = o.Other.ID, o.Other.ShortName(), o.Used
+		out.Other, out.OtherName, out.OtherUsed = o.Other.ID, o.Other.Name, o.Used
 	}
 	once := q.Get("once") == "1" // `claude -p`
 	switch k, spent := s.proxy.ChooseKey(&d, keystore.ProviderOf(sub.Tool), sub.Tool == keystore.ToolClaude && !once, time.Now()); {

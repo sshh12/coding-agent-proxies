@@ -239,7 +239,8 @@ func (s *Server) apiPricing(w http.ResponseWriter, r *http.Request) {
 	auto := s.updater.Config()
 	writeJSON(w, 200, map[string]any{
 		"snapshot": pt.Meta, "overrides": pt.Overrides, "count": pt.Count(), "models_seen": models, "unpriced": unpriced,
-		"base": pt.Base, "warnings": pt.Warnings,
+		"free_auto_reviews": slices.ContainsFunc(rows, func(r store.Record) bool { return r.FreeAutoReview() }),
+		"base":              pt.Base, "warnings": pt.Warnings,
 		"auto": map[string]any{
 			"enabled": s.cfg.PricingAuto, "interval": pricing.Human(auto.Interval), "min_age": pricing.Human(auto.MinAge),
 			"max_ratio": auto.MaxRatio, "next_check": s.updater.NextCheck(), "state": s.updater.State(),

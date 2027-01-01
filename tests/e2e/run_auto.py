@@ -83,7 +83,7 @@ class World:
         keys.write_text("ANTHROPIC_API_KEY=sk-ant-api03-fakefakefakefake\nOPENAI_API_KEY=sk-proj-fakefakefakefake\n")
         self.cap("keys", "import", keys)
         for tool, id, name in (("claude", "alt", "Alt"), ("claude", "claude", "Claude"), ("codex", "codex", "Codex")):
-            self.cap("accounts", "add", "--tool", tool, "--id", id, "--name", "My " + name, "--short", name, "--dir", self.dir / id)
+            self.cap("accounts", "add", "--tool", tool, "--id", id, "--name", "My " + name, "--dir", self.dir / id)
         self.server = subprocess.Popen([bin / "cap.exe", "serve"], env=self.env, stdout=open(self.dir / "proxy.log", "w"), stderr=subprocess.STDOUT)
         for _ in range(100):
             try:
@@ -148,7 +148,7 @@ def test_claude_stops_when_another_plan_has_room(w):
     w.run("claude-auto", "-p", "--model", "haiku", "ping")  # the request that finds out is already billed
     w.p.take()
     out = w.run("claude-auto", "-p", "--model", "haiku", "ping")
-    expect(out, "Claude still has included usage. To use it, run this again with --account claude.", w, ["key"])
+    expect(out, "My Claude still has included usage. To use it, run this again with --account claude.", w, ["key"])
     expect(w.run("claude-auto", "--account", "claude", "-p", "--model", "haiku", "ping"), "pong-from-claude", w, ["claude"])
 
 
@@ -241,11 +241,11 @@ def test_claude_session(w):
         w.p.mode = {"alt": "spent"}
         claude_ask(t, "ping two", r"pong-from-key")  # nothing to notice: same session, next answer
         w.p.mode = {"alt": "spent", "key": "broke"}
-        claude_ask(t, "ping three", r"Claude\s+still\s+has\s+included\s+usage\.\s+To\s+continue\s+this\s+conversation\s+there,\s+exit\s+and\s+press\s+s")
+        claude_ask(t, "ping three", r"My\s+Claude\s+still\s+has\s+included\s+usage\.\s+To\s+continue\s+this\s+conversation\s+there,\s+exit\s+and\s+press\s+s")
         t.type("/exit")
         time.sleep(0.8)
         t.send("\r")
-        t.wait_for(r"Press s to continue this conversation on Claude", 40, where="all")
+        t.wait_for(r"Press s to continue this conversation on My Claude", 40, where="all")
         time.sleep(0.5)
         t.send("s")
         t.wait_for(r"Using My Claude's included usage\. No API budget after that", 30, where="all")

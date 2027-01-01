@@ -525,6 +525,10 @@ func cmdPricing(args []string) int {
 			return die(err)
 		}
 		found := false
+		if args[1] == store.CodexAutoReview {
+			fmt.Println("codex-auto-review costs $0 with a ChatGPT login and does not count toward plan limits.")
+			found = true
+		}
 		for _, prov := range []string{"anthropic", "openai"} {
 			if e := pt.Lookup(prov, args[1]); e != nil {
 				found = true

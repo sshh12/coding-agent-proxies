@@ -10,7 +10,6 @@ import (
 
 type subscriptionNames struct {
 	Name    string   `json:"name"`
-	Short   string   `json:"short"`
 	Aliases []string `json:"aliases"`
 }
 
@@ -21,7 +20,7 @@ func (s *Server) apiSubscriptions(w http.ResponseWriter, r *http.Request) {
 	for _, sub := range d.Subscriptions {
 		out = append(out, map[string]any{
 			"id": sub.ID, "tool": sub.Tool, "current": d.CurrentSub(sub.Tool).ID == sub.ID,
-			"plan": view.Accounts[sub.ID].Plan, "name": sub.Name, "short": sub.Short, "aliases": sub.Aliases,
+			"plan": view.Accounts[sub.ID].Plan, "name": sub.Name, "aliases": sub.Aliases,
 		})
 	}
 	writeJSON(w, 200, out)
@@ -34,27 +33,21 @@ func (s *Server) apiEditSubscription(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	in.Name, in.Short = strings.TrimSpace(in.Name), strings.TrimSpace(in.Short)
+	in.Name = strings.TrimSpace(in.Name)
 	err := s.keys.Update(func(d *keystore.Data) error {
 		sub := d.Sub(r.PathValue("id"))
 		if sub == nil {
 			return fmt.Errorf("unknown account")
 		}
-		if in.Name == "" || strings.ContainsAny(in.Name+in.Short, "\r\n\t") {
-			return fmt.Errorf("enter a display name and use one line per field")
+		if in.Name == "" || strings.ContainsAny(in.Name, "\r\n\t") {
+			return fmt.Errorf("enter a display name on one line")
 		}
 		for _, other := range d.Subscriptions {
-			if other.ID == sub.ID {
-				continue
-			}
-			taken := func(value string) bool {
-				return value != "" && (strings.EqualFold(value, other.ID) || strings.EqualFold(value, other.Short) || strings.EqualFold(value, other.Name))
-			}
-			if in.Name != sub.Name && taken(in.Name) || in.Short != sub.Short && taken(in.Short) {
-				return fmt.Errorf("the display name or short name is already used by account %s", other.ID)
+			if other.ID != sub.ID && in.Name != sub.Name && strings.EqualFold(in.Name, other.Name) {
+				return fmt.Errorf("the display name is already used by account %s", other.ID)
 			}
 		}
-		sub.Name, sub.Short, sub.Aliases = in.Name, in.Short, in.Aliases
+		sub.Name, sub.Aliases = in.Name, in.Aliases
 		return nil
 	})
 	if err != nil {

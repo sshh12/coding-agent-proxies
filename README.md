@@ -122,7 +122,8 @@ Right-click the widget to choose the account for new sessions, open the dashboar
 
 The install script finds your logins (`~/.claude`, `~/.claude-work`, `~/.codex`, ...).
 On the **Subscriptions** tab you can choose the default account for each tool, edit its display name and add
-comma-separated aliases for `--account` and `cap use`. Aliases ignore case. The original ID and usage history stay intact.
+aliases for `--account` and `cap use`. Press Enter or click **Add** for each alias, then **Save**. Aliases ignore
+case. Each account keeps its original ID as a permanent alias.
 
 ```powershell
 cap accounts                    # list them
